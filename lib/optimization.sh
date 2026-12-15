@@ -640,7 +640,7 @@ ttytools_opt_disable_airdrop() {
   <key>PayloadRemovalDisallowed</key>
   <false/>
   <key>PayloadScope</key>
-  <string>System</string>
+  <string>User</string>
   <key>PayloadUUID</key>
   <string>5A9C9A0D-1E2B-4B5C-9D5D-DA7B0F3E1A20</string>
   <key>PayloadVersion</key>
