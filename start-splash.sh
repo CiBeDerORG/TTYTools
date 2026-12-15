@@ -996,7 +996,8 @@ import time
 from pathlib import Path
 
 port = sys.argv[1]
-record = Path.home() / "Library/Application Support/Splash/runtime" / f"serve-{port}.json"started = time.monotonic()
+record = Path.home() / "Library/Application Support/Splash/runtime" / f"serve-{port}.json"
+started = time.monotonic()
 process = subprocess.Popen(sys.argv[2:], start_new_session=True)
 stopping = False
 
