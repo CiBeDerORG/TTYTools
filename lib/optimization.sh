@@ -791,7 +791,7 @@ ttytools_opt_disable_facetime() {
     was_disabled=0
   fi
 
-  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$"
+  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$$"
   (umask 077; printf "%s\t%s\t%s\n" "$domain" "$TTYTOOLS_OPT_FACETIME_LABEL" "$was_disabled" > "$temp_file") || {
     printf "\n无法保存 FaceTime 原始服务状态，本次停止。\n"
     rm -f "$temp_file"
@@ -1119,7 +1119,7 @@ ttytools_optimization_menu() {
       show_header
     fi
     printf "\n\033[1;33mAI 精简模式\033[0m\n"
-    printf "管理可恢复的用户设置、AirDrop 限制和第三方后台项；不关闭系统核心服务。\n\n"
+    printf "管理第三方后台项、Apple 服务和模型磁盘索引；修改均提供恢复入口。\n\n"
     printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
     printf "  2. Apple 服务关闭（Siri / AirDrop / FaceTime / iCloud）\n"
     printf "  3. 关闭指定外置模型磁盘的 Spotlight 索引\n"
