@@ -13,6 +13,7 @@ AUTO=0
 USE_APP_KEY=0
 ACTION=start
 CLI_PORT=""
+FOREGROUND=0
 IMAGE_MODE=""
 PROJECTOR_PATH=""
 BIND_HOST=0.0.0.0
@@ -25,11 +26,14 @@ usage() {
   ./start-splash.sh -y       跳过交互，使用默认参数和上次模型/API Key
   ./start-splash.sh y        同上
   ./start-splash.sh --yes    同上
-  ./start-splash.sh --local  只监听本机回环地址
-  ./start-splash.sh --app-key  使用 Splash.app 已保存在钥匙串里的 API Key
-  ./start-splash.sh --status  查询 Splash 状态及装载进度
-  ./start-splash.sh --stop    请求 Splash 正常关闭并等待退出
-  --port PORT                指定启动、查询或关闭的端口，默认 8000
+  ./start-splash.sh --local       只监听本机回环地址
+  ./start-splash.sh --app-key     使用 Splash.app 已保存在钥匙串里的 API Key
+  ./start-splash.sh --foreground  前台运行，直接显示启动及运行日志
+  ./start-splash.sh --logs        跟踪后台实例日志（可搭配 --port）
+  ./start-splash.sh --status      查询 Splash 状态及装载进度
+  ./start-splash.sh --stop        请求 Splash 正常关闭并等待退出
+  --background                   后台运行（默认）
+  --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
 
@@ -51,6 +55,8 @@ while [[ $# -gt 0 ]]; do
     y|-y|--yes) AUTO=1 ;;
     --local) BIND_HOST=127.0.0.1 ;;
     --app-key) USE_APP_KEY=1 ;;
+    --foreground|-f) FOREGROUND=1 ;;
+    --background) FOREGROUND=0 ;;
     --text-only|--language-only) IMAGE_MODE=off ;;
     --mmproj)
       if [[ -z "${2:-}" || "$2" == --* ]]; then
@@ -62,10 +68,17 @@ while [[ $# -gt 0 ]]; do
       ;;
     status|--status|stop|--stop)
       if [[ "$ACTION" != start && "$ACTION" != "${1#--}" ]]; then
-        echo '请选择 --status 或 --stop。' >&2
+        echo '请勿同时指定多个操作命令。' >&2
         exit 2
       fi
       ACTION="${1#--}"
+      ;;
+    logs|--logs|log|--log|--follow-logs)
+      if [[ "$ACTION" != start && "$ACTION" != logs ]]; then
+        echo '请勿同时指定多个操作命令。' >&2
+        exit 2
+      fi
+      ACTION=logs
       ;;
     --port)
       if ! CLI_PORT=$(parse_port "${2:-}"); then
@@ -105,6 +118,13 @@ action, port = sys.argv[1:3]
 runtime = Path.home() / "Library/Application Support/Splash/runtime"
 lock_path = runtime / f"serve-{port}.lock"
 record_path = runtime / f"serve-{port}.json"
+log_path = Path.home() / "Library/Logs/TTYTools" / f"splash-{port}.log"
+
+if action == "logs":
+    if not log_path.is_file():
+        sys.exit(f"没有找到端口 {port} 的启动日志：{log_path}\n请先运行 ./start-splash.sh 启动服务。")
+    print(f"正在跟踪 Splash 日志：{log_path}（Ctrl+C 返回）", flush=True)
+    os.execv("/usr/bin/tail", ["tail", "-n", "100", "-F", str(log_path)])
 
 
 def read_record():
@@ -1137,18 +1157,59 @@ fi
 echo "=============================================="
 
 cleanup
-exec python3 - "$PORT" splash "${ARGS[@]}" <<'PY'
+LOG_FILE="$HOME/Library/Logs/TTYTools/splash-$PORT.log"
+exec python3 - "$PORT" "$FOREGROUND" "$LOG_FILE" splash "${ARGS[@]}" <<'PY'
 import json
 import signal
 import subprocess
 import sys
 import time
+from datetime import datetime
 from pathlib import Path
 
-port = sys.argv[1]
+port, foreground, log_name = sys.argv[1:4]
+command = sys.argv[4:]
 record = Path.home() / "Library/Application Support/Splash/runtime" / f"serve-{port}.json"
+
+if foreground != "1":
+    log_path = Path(log_name)
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with log_path.open("a", encoding="utf-8", buffering=1) as log:
+            log.write(f"\\n\\n===== TTYTools 后台启动 · {datetime.now().astimezone().isoformat(timespec='seconds')} =====\\n")
+            log.write(f"端口：{port}\\n")
+            log.write(f"启动命令：{' '.join(command)}\\n")
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+    except OSError as exc:
+        sys.exit(f"无法在后台启动 Splash：{exc}")
+
+    time.sleep(0.8)
+    exit_code = process.poll()
+    if exit_code not in (None, 0):
+        print(f"Splash 后台启动失败（状态码 {exit_code}）。最近日志：", file=sys.stderr)
+        try:
+            print("\\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]), file=sys.stderr)
+        except OSError:
+            pass
+        sys.exit(exit_code)
+
+    print("Splash 已提交后台运行。")
+    print(f"PID：{process.pid}")
+    print(f"日志：{log_path}")
+    print(f"实时查看日志：./start-splash.sh --logs --port {port}")
+    print(f"查看启动状态：./start-splash.sh --status --port {port}")
+    print(f"停止服务：./start-splash.sh --stop --port {port}")
+    sys.exit(0)
+
+# Foreground mode preserves the original attached process and live log output.
 started = time.monotonic()
-process = subprocess.Popen(sys.argv[2:], start_new_session=True)
+process = subprocess.Popen(command, start_new_session=True)
 stopping = False
 
 
