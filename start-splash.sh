@@ -13,6 +13,7 @@ AUTO=0
 USE_APP_KEY=0
 ACTION=start
 CLI_PORT=""
+CLI_GPU_MEMORY=""
 FOREGROUND=0
 IMAGE_MODE=""
 PROJECTOR_PATH=""
@@ -33,6 +34,7 @@ usage() {
   ./start-splash.sh --status      查询 Splash 状态及装载进度
   ./start-splash.sh --stop        请求 Splash 正常关闭并等待退出
   --background                   后台运行（默认）
+  --gpu-memory GB                设置 GPU 内存上限，支持 17–24，默认 21
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
@@ -79,6 +81,16 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       ACTION=logs
+      ;;
+    --gpu-memory)
+      case "${2:-}" in
+        17|18|19|20|21|22|23|24) CLI_GPU_MEMORY="$2" ;;
+        *)
+          echo '--gpu-memory 需要 17、18、19、20、21、22、23 或 24。' >&2
+          exit 2
+          ;;
+      esac
+      shift
       ;;
     --port)
       if ! CLI_PORT=$(parse_port "${2:-}"); then
@@ -315,23 +327,28 @@ show_keychain_save_warning() {
 }
 
 # 1) GPU memory selection. Splash's G suffix and sysctl's MB value are binary units.
-if [[ "$AUTO" -eq 1 ]]; then
+if [[ -n "$CLI_GPU_MEMORY" ]]; then
+  MEMORY_GB="$CLI_GPU_MEMORY"
+elif [[ "$AUTO" -eq 1 ]]; then
   MEMORY_GB=21
 else
   echo
   echo "GPU 内存上限（同时设置 macOS 系统级和 Splash 级别）"
-  echo "可选：17G / 18G / 19G / 20G / 21G"
+  echo "可选：17G / 18G / 19G / 20G / 21G / 22G / 23G / 24G"
   while true; do
-    read -r -p "请选择 [17-21，直接回车默认 21G]：" memory_input
+    read -r -p "请选择 [17-24，直接回车默认 21G]：" memory_input
     memory_input="${memory_input:-21}"
-    if [[ "$memory_input" =~ ^(17|18|19|20|21)$ ]]; then
+    if [[ "$memory_input" =~ ^(17|18|19|20|21|22|23|24)$ ]]; then
       MEMORY_GB="$memory_input"
       break
     fi
-    echo "请输入 17、18、19、20 或 21。"
+    echo "请输入 17、18、19、20、21、22、23 或 24。"
   done
 fi
 GPU_LIMIT_MB=$((MEMORY_GB * 1024))
+if [[ "$MEMORY_GB" -eq 24 ]]; then
+  echo "提示：24G 是 GPU 内存上限而非预分配；请留意 macOS 内存压力和其他应用可用内存。"
+fi
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
 python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" <<'PY'
