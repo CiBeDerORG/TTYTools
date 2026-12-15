@@ -6,7 +6,7 @@
 set -u
 
 APP_NAME="TTYTools"
-APP_VERSION="0.5.0"
+APP_VERSION="0.6.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -f "$SCRIPT_DIR/lib/optimization.sh" ]; then

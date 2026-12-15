@@ -2,8 +2,8 @@
 #
 # TTYTools AI Lite Mode
 #
-# Manages only reversible, non-Apple per-user LaunchAgents and Spotlight
-# indexing on explicitly selected external model volumes.
+# Manages selected user LaunchAgents, Apple service preferences, the
+# explicitly requested AVConference user agent, and external model volumes.
 # Never modifies LaunchDaemons, SIP, SSH, networking, GPU or thermal services.
 #
 
@@ -14,6 +14,8 @@ TTYTOOLS_OPT_SIRI_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/siri-preferences.tsv"
 TTYTOOLS_OPT_AIRDROP_PROFILE_ID="org.cibeder.ttytools.optimization.disable-airdrop"
 TTYTOOLS_OPT_AIRDROP_PROFILE_FILE="$TTYTOOLS_OPT_STATE_DIR/disable-airdrop.mobileconfig"
 TTYTOOLS_OPT_AIRDROP_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/airdrop-profile-installed"
+TTYTOOLS_OPT_FACETIME_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/facetime-launchagent.tsv"
+TTYTOOLS_OPT_FACETIME_LABEL="com.apple.videoconference.camera"
 
 ttytools_opt_pause() {
   printf "\n"
@@ -573,7 +575,7 @@ ttytools_opt_disable_airdrop() {
     0)
       printf "\nTTYTools 的 AirDrop 禁用配置描述文件已经安装。\n"
       printf "AirDrop 已被系统限制禁用。\n"
-      printf "如需恢复，请使用菜单 10「恢复所有 TTYTools 修改」。\n"
+      printf "如需恢复，请使用精简模式菜单 7「恢复所有 TTYTools 修改」。\n"
       ttytools_opt_pause
       return
       ;;
@@ -708,32 +710,179 @@ ttytools_opt_restore_airdrop() {
   return 1
 }
 
-ttytools_opt_close_facetime() {
+ttytools_opt_facetime_disabled_state() {
+  local domain="$1"
+  local output
+  output="$(launchctl print-disabled "$domain" 2>/dev/null)" || return 2
+
+  if printf "%s\n" "$output" | grep -Fq "\"$TTYTOOLS_OPT_FACETIME_LABEL\" => disabled"; then
+    return 0
+  fi
+  if printf "%s\n" "$output" | grep -Fq "\"$TTYTOOLS_OPT_FACETIME_LABEL\" => enabled"; then
+    return 1
+  fi
+
+  # launchd treats a service with no explicit override as enabled.
+  return 1
+}
+
+ttytools_opt_disable_facetime() {
   ttytools_opt_require_macos || return
 
-  printf "\n关闭 FaceTime 的受支持方式是退出 FaceTime 自身登录，不需要退出整个 Apple Account。\n"
-  printf "退出后，这台 Mac 将不能通过 FaceTime 拨打或接听电话；以后可重新登录恢复。\n"
-  printf "此操作不会自动退出 iCloud、iMessage 或 App Store。\n\n"
+  if [ -s "$TTYTOOLS_OPT_FACETIME_STATE_FILE" ]; then
+    printf "\nFaceTime 媒体服务已由 TTYTools 管理。请使用主菜单的「恢复所有 TTYTools 修改」恢复后再操作。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  local uid
+  local domain
+  local disabled_state
+  uid="$(id -u)"
+  domain="gui/$uid"
+
+  ttytools_opt_facetime_disabled_state "$domain"
+  disabled_state=$?
+  if [ "$disabled_state" -eq 2 ]; then
+    printf "\n无法读取当前用户 launchd 服务状态，为避免误操作，本次停止。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n\033[1;31mFaceTime 完整关闭\033[0m\n"
+  printf "本操作包含：\n"
+  printf "  1. 退出 FaceTime 自身账号（需要你在 FaceTime 界面确认）\n"
+  printf "  2. 退出 FaceTime 应用\n"
+  printf "  3. 禁用当前用户的 AVConference 启动服务：%s\n" "$TTYTOOLS_OPT_FACETIME_LABEL"
+  printf "  4. 卸载当前 AVConference 服务并结束正在运行的 avconferenced\n"
+  printf "  5. 尝试结束当前驻留的 AvatarPickerMemojiPicker 进程\n\n"
+  printf "\033[1;33m影响：\033[0mAVConference 是 macOS 共享音视频会议引擎。禁用后，FaceTime 以及依赖该引擎的第三方视频会议/摄像头功能可能无法工作。\n"
+  printf "不会删除 FaceTime.app 或修改 SIP/系统卷；恢复时会重新启用原来的 launchd 服务。\n\n"
 
   local answer
-  read -r -p "打开 FaceTime，准备手动退出 FaceTime 登录？[y/N] " answer
+  read -r -p "继续？[y/N] " answer
   case "$answer" in
     y|Y|yes|YES) ;;
-    *) printf "\n已取消。\n"; ttytools_opt_pause; return ;;
+    *) printf "\n已取消，没有修改。\n"; ttytools_opt_pause; return ;;
   esac
 
-  if open -a "FaceTime" 2>/dev/null; then
-    printf "\nFaceTime 已打开。请按以下步骤操作：\n"
-  else
-    printf "\n无法从当前终端打开图形应用。请在 Mac 桌面手动打开 FaceTime。\n"
+  printf "\n正在打开 FaceTime。若当前已登录，请先执行 FaceTime → 设置 → 通用 → 退出登录。\n"
+  printf "如果本来就未登录，确认登录界面没有已登录账号即可。\n"
+  open -a "FaceTime" 2>/dev/null || true
+  printf "\n完成退出登录/确认未登录后，输入 SIGNED OUT 继续；输入其他内容取消："
+  local signout_confirm
+  read -r signout_confirm
+  if [ "$signout_confirm" != "SIGNED OUT" ]; then
+    printf "\n未确认 FaceTime 账号已退出，取消后续服务禁用。\n"
+    ttytools_opt_pause
+    return
   fi
-  printf "  1. 菜单栏选择 FaceTime → 设置（Settings）\n"
-  printf "  2. 打开「通用」（General）\n"
-  printf "  3. 点击「退出登录」（Sign Out）\n"
-  printf "\nApple 不提供稳定、受支持的命令行接口来替用户完成 FaceTime 账号登出；TTYTools 不读取或保存 Apple Account 凭据。\n"
-  printf "恢复时在 FaceTime 中重新登录即可。\n"
+
+  ttytools_opt_ensure_state_dir || {
+    ttytools_opt_pause
+    return
+  }
+
+  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$$"
+  (umask 077; printf "%s\t%s\t%s\n" "$domain" "$TTYTOOLS_OPT_FACETIME_LABEL" "$disabled_state" > "$temp_file") || {
+    printf "\n无法保存 FaceTime 原始服务状态，本次停止。\n"
+    rm -f "$temp_file"
+    ttytools_opt_pause
+    return
+  }
+  if ! mv "$temp_file" "$TTYTOOLS_OPT_FACETIME_STATE_FILE"; then
+    rm -f "$temp_file"
+    printf "\n无法保存 FaceTime 恢复记录，本次停止。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  osascript -e 'tell application id "com.apple.FaceTime" to quit' >/dev/null 2>&1 || true
+  sleep 1
+  pkill -TERM -u "$uid" -x FaceTime >/dev/null 2>&1 || true
+
+  if [ "$disabled_state" -ne 0 ]; then
+    if ! launchctl disable "$domain/$TTYTOOLS_OPT_FACETIME_LABEL"; then
+      printf "\nlaunchctl 禁用 AVConference 服务失败。恢复记录已保留，请检查权限或系统版本。\n"
+      ttytools_opt_pause
+      return
+    fi
+  fi
+
+  launchctl bootout "$domain/$TTYTOOLS_OPT_FACETIME_LABEL" >/dev/null 2>&1 || true
+  sleep 1
+
+  if pgrep -u "$uid" -x avconferenced >/dev/null 2>&1; then
+    pkill -TERM -u "$uid" -x avconferenced >/dev/null 2>&1 || true
+    sleep 1
+  fi
+
+  # This shared avatar-picker extension is stopped only for the current session.
+  if pgrep -u "$uid" -x AvatarPickerMemojiPicker >/dev/null 2>&1; then
+    pkill -TERM -u "$uid" -x AvatarPickerMemojiPicker >/dev/null 2>&1 || true
+  fi
+
+  ttytools_opt_facetime_disabled_state "$domain"
+  local verify_state=$?
+  if [ "$verify_state" -eq 0 ]; then
+    printf "\nFaceTime 已完成关闭流程：账号退出确认、应用退出、AVConference 启动服务已禁用。\n"
+    if pgrep -u "$uid" -x avconferenced >/dev/null 2>&1; then
+      printf "警告：avconferenced 仍在运行，可能被其他进程持有；TTYTools 已尝试正常结束它。\n"
+    else
+      printf "当前用户的 avconferenced 进程已停止。\n"
+    fi
+    if pgrep -u "$uid" -x AvatarPickerMemojiPicker >/dev/null 2>&1; then
+      printf "AvatarPickerMemojiPicker 仍在运行；它是共享头像扩展，可能被其他 Apple 应用重新启动。\n"
+    else
+      printf "当前驻留的 AvatarPickerMemojiPicker 已退出（后续可能按需重新启动）。\n"
+    fi
+    printf "恢复入口：主菜单 → AI 精简模式 → 恢复所有 TTYTools 修改。\n"
+  else
+    printf "\n无法验证 AVConference 服务已禁用。恢复记录已保留；请检查 launchctl 状态。\n"
+  fi
   ttytools_opt_pause
 }
+
+ttytools_opt_restore_facetime() {
+  [ -s "$TTYTOOLS_OPT_FACETIME_STATE_FILE" ] || return 0
+
+  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$$"
+  (umask 077; : > "$temp_file") || return 1
+
+  local domain
+  local label
+  local was_disabled
+  local failed=0
+
+  while IFS="$(printf '\t')" read -r domain label was_disabled; do
+    [ -n "$domain" ] || continue
+
+    if [ "$was_disabled" = "1" ]; then
+      printf "AVConference 服务原本就是禁用状态，保持原样：%s\n" "$label"
+      continue
+    fi
+
+    if launchctl enable "$domain/$label"; then
+      printf "已恢复 AVConference 服务的启用状态：%s\n" "$label"
+    else
+      printf "%s\t%s\t%s\n" "$domain" "$label" "$was_disabled" >> "$temp_file"
+      printf "恢复 AVConference 服务失败，保留重试记录：%s\n" "$label"
+      failed=1
+    fi
+  done < "$TTYTOOLS_OPT_FACETIME_STATE_FILE"
+
+  if [ -s "$temp_file" ]; then
+    mv "$temp_file" "$TTYTOOLS_OPT_FACETIME_STATE_FILE"
+  else
+    rm -f "$temp_file" "$TTYTOOLS_OPT_FACETIME_STATE_FILE"
+  fi
+
+  if [ "$failed" -eq 0 ]; then
+    printf "FaceTime 媒体服务已恢复为原始 launchd 启用状态；如需使用 FaceTime，还要在 FaceTime 中重新登录。\n"
+  fi
+  return "$failed"
+}
+
 
 ttytools_opt_manage_icloud() {
   ttytools_opt_require_macos || return
@@ -773,6 +922,41 @@ ttytools_opt_manage_icloud() {
       0) return ;;
       *)
         printf "\n无效选项，请输入 0、1 或 2。\n"
+        sleep 1
+        ;;
+    esac
+  done
+}
+
+
+ttytools_opt_apple_services_menu() {
+  ttytools_opt_require_macos || return
+
+  while true; do
+    clear 2>/dev/null || true
+    if command -v show_header >/dev/null 2>&1; then
+      show_header
+    fi
+    printf "\n\033[1;33mApple 服务关闭\033[0m\n"
+    printf "将 Siri、AirDrop、FaceTime 和 iCloud 集中管理；各项分别确认，按需关闭。\n\n"
+    printf "  1. 关闭 Siri\n"
+    printf "  2. 禁用 AirDrop\n"
+    printf "  3. 完整关闭 FaceTime（退出账号 + 禁用 AVConference）\n"
+    printf "  4. 关闭/管理 iCloud\n"
+    printf "  5. 查看 Apple 服务状态\n"
+    printf "  0. 返回精简模式菜单\n\n"
+
+    local choice
+    read -r -p "请选择功能 [0-5]：" choice || return
+    case "$choice" in
+      1) ttytools_opt_disable_siri ;;
+      2) ttytools_opt_disable_airdrop ;;
+      3) ttytools_opt_disable_facetime ;;
+      4) ttytools_opt_manage_icloud ;;
+      5) ttytools_opt_show_status ;;
+      0) return ;;
+      *)
+        printf "\n无效选项，请输入 0-5。\n"
         sleep 1
         ;;
     esac
@@ -838,7 +1022,31 @@ ttytools_opt_show_status() {
     *) printf "无法读取配置描述文件列表，状态未知\n" ;;
   esac
 
-  printf "\nFaceTime：需在 FaceTime → 设置 → 通用中手动退出登录；重新登录即可恢复。\n"
+  printf "\nFaceTime 状态："
+  if [ -s "$TTYTOOLS_OPT_FACETIME_STATE_FILE" ]; then
+    local ft_domain="gui/$(id -u)"
+    ttytools_opt_facetime_disabled_state "$ft_domain"
+    local ft_disabled=$?
+    if [ "$ft_disabled" -eq 0 ]; then
+      printf "AVConference 已由 TTYTools 禁用（可恢复）；FaceTime 账号需手动重新登录\n"
+    elif [ "$ft_disabled" -eq 1 ]; then
+      printf "存在恢复记录，但服务当前未显示为禁用\n"
+    else
+      printf "无法读取 launchd 状态\n"
+    fi
+  else
+    printf "未由 TTYTools 禁用媒体服务\n"
+  fi
+  if pgrep -u "$(id -u)" -x avconferenced >/dev/null 2>&1; then
+    printf "  当前 avconferenced：运行中\n"
+  else
+    printf "  当前 avconferenced：未运行\n"
+  fi
+  if pgrep -u "$(id -u)" -x AvatarPickerMemojiPicker >/dev/null 2>&1; then
+    printf "  当前 AvatarPickerMemojiPicker：运行中（共享头像扩展）\n"
+  else
+    printf "  当前 AvatarPickerMemojiPicker：未运行\n"
+  fi
   printf "iCloud：需在 Apple Account 设置中逐项关闭同步，或手动退出整个账号；TTYTools 不会自动处理账号凭据。\n"
 
   if [ -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
@@ -858,13 +1066,13 @@ ttytools_opt_show_status() {
 ttytools_opt_restore_all() {
   ttytools_opt_require_macos || return
 
-  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" ] && [ ! -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
+  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" ] && [ ! -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_FACETIME_STATE_FILE" ]; then
     printf "\n没有需要恢复的 TTYTools 修改。\n"
     ttytools_opt_pause
     return
   fi
 
-  printf "\n将恢复 TTYTools 管理的 LaunchAgent、Siri、AirDrop 配置描述文件和 Spotlight 修改。FaceTime/iCloud 的账号操作需手动重新登录。\n"
+  printf "\n将恢复 TTYTools 管理的第三方 LaunchAgent、Siri、AirDrop 配置描述文件、FaceTime AVConference 服务和 Spotlight 修改。FaceTime/iCloud 账号需手动重新登录。\n"
   local answer
   read -r -p "确认恢复？[y/N] " answer
   case "$answer" in
@@ -880,8 +1088,10 @@ ttytools_opt_restore_all() {
   local siri_result=$?
   ttytools_opt_restore_airdrop
   local airdrop_result=$?
+  ttytools_opt_restore_facetime
+  local facetime_result=$?
 
-  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ] && [ "$siri_result" -eq 0 ] && [ "$airdrop_result" -eq 0 ]; then
+  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ] && [ "$siri_result" -eq 0 ] && [ "$airdrop_result" -eq 0 ] && [ "$facetime_result" -eq 0 ]; then
     printf "\n恢复操作已完成。\n"
   else
     printf "\n部分项目恢复失败，失败项目仍保留在状态记录中，可再次尝试。\n"
@@ -903,34 +1113,28 @@ ttytools_optimization_menu() {
     printf "\n\033[1;33mAI 精简模式\033[0m\n"
     printf "管理可恢复的用户设置、AirDrop 限制和第三方后台项；不关闭系统核心服务。\n\n"
     printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
-    printf "  2. 关闭 Siri（可恢复）\n"
-    printf "  3. 禁用 AirDrop（系统配置描述文件，可恢复）\n"
-    printf "  4. 关闭 FaceTime（退出 FaceTime 登录）\n"
-    printf "  5. 管理/关闭 iCloud（逐项关闭或退出 Apple Account）\n"
-    printf "  6. 关闭指定外置模型磁盘的 Spotlight 索引\n"
-    printf "  7. 打开系统登录项设置（检查新版后台项目）\n"
-    printf "  8. 查看内存压力和高内存进程\n"
-    printf "  9. 查看当前精简状态\n"
-    printf " 10. 恢复所有 TTYTools 修改\n"
+    printf "  2. Apple 服务关闭（Siri / AirDrop / FaceTime / iCloud）\n"
+    printf "  3. 关闭指定外置模型磁盘的 Spotlight 索引\n"
+    printf "  4. 打开系统登录项设置（检查新版后台项目）\n"
+    printf "  5. 查看内存压力和高内存进程\n"
+    printf "  6. 查看当前精简状态\n"
+    printf "  7. 恢复所有 TTYTools 修改\n"
     printf "  0. 返回主菜单\n\n"
 
     local choice
-    read -r -p "请选择功能 [0-10]：" choice || return
+    read -r -p "请选择功能 [0-7]：" choice || return
 
     case "$choice" in
       1) ttytools_opt_manage_agents ;;
-      2) ttytools_opt_disable_siri ;;
-      3) ttytools_opt_disable_airdrop ;;
-      4) ttytools_opt_close_facetime ;;
-      5) ttytools_opt_manage_icloud ;;
-      6) ttytools_opt_apply_spotlight ;;
-      7) ttytools_opt_open_login_items ;;
-      8) ttytools_opt_memory_report ;;
-      9) ttytools_opt_show_status ;;
-      10) ttytools_opt_restore_all ;;
+      2) ttytools_opt_apple_services_menu ;;
+      3) ttytools_opt_apply_spotlight ;;
+      4) ttytools_opt_open_login_items ;;
+      5) ttytools_opt_memory_report ;;
+      6) ttytools_opt_show_status ;;
+      7) ttytools_opt_restore_all ;;
       0) return ;;
       *)
-        printf "\n无效选项，请输入 0-10。\n"
+        printf "\n无效选项，请输入 0-7。\n"
         sleep 1
         ;;
     esac
