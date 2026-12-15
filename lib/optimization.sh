@@ -901,7 +901,7 @@ ttytools_optimization_menu() {
       show_header
     fi
     printf "\n\033[1;33mAI 精简模式\033[0m\n"
-    printf "仅管理第三方用户后台项和指定外置模型盘；不碰 Apple 核心服务。\n\n"
+    printf "管理可恢复的用户设置、AirDrop 限制和第三方后台项；不关闭系统核心服务。\n\n"
     printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
     printf "  2. 关闭 Siri（可恢复）\n"
     printf "  3. 禁用 AirDrop（系统配置描述文件，可恢复）\n"
