@@ -1176,9 +1176,9 @@ if foreground != "1":
     log_path.parent.mkdir(parents=True, exist_ok=True)
     try:
         with log_path.open("a", encoding="utf-8", buffering=1) as log:
-            log.write(f"\\n\\n===== TTYTools 后台启动 · {datetime.now().astimezone().isoformat(timespec='seconds')} =====\\n")
-            log.write(f"端口：{port}\\n")
-            log.write(f"启动命令：{' '.join(command)}\\n")
+            log.write(f"\n\n===== TTYTools 后台启动 · {datetime.now().astimezone().isoformat(timespec='seconds')} =====\n")
+            log.write(f"端口：{port}\n")
+            log.write(f"启动命令：{' '.join(command)}\n")
             process = subprocess.Popen(
                 command,
                 stdin=subprocess.DEVNULL,
@@ -1194,7 +1194,7 @@ if foreground != "1":
     if exit_code not in (None, 0):
         print(f"Splash 后台启动失败（状态码 {exit_code}）。最近日志：", file=sys.stderr)
         try:
-            print("\\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]), file=sys.stderr)
+            print("\n".join(log_path.read_text(encoding="utf-8", errors="replace").splitlines()[-40:]), file=sys.stderr)
         except OSError:
             pass
         sys.exit(exit_code)
