@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
 #
 # TTYTools - lightweight macOS command-line toolbox
-# First menu entry delegates hardware sampling to macmon.
 #
 
 set -u
 
 APP_NAME="TTYTools"
-APP_VERSION="0.1.0"
+APP_VERSION="0.2.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+if [ -f "$SCRIPT_DIR/lib/optimization.sh" ]; then
+  . "$SCRIPT_DIR/lib/optimization.sh"
+fi
 
 init_path() {
   local dir
@@ -117,20 +121,29 @@ main() {
     show_header
     printf "\n"
     printf "  1. 查看系统状态（内存 / CPU / GPU / 温度 / 风扇）\n"
+    printf "  2. AI 精简模式（可恢复）\n"
     printf "  0. 退出\n"
     printf "\n"
-    read -r -p "请选择功能 [0-1]：" choice || exit 0
+    read -r -p "请选择功能 [0-2]：" choice || exit 0
 
     case "$choice" in
       1)
         system_monitor
+        ;;
+      2)
+        if command -v ttytools_optimization_menu >/dev/null 2>&1; then
+          ttytools_optimization_menu
+        else
+          printf "\n精简模块文件缺失：$SCRIPT_DIR/lib/optimization.sh\n"
+          pause
+        fi
         ;;
       0|q|Q)
         printf "\n再见。\n"
         exit 0
         ;;
       *)
-        printf "\n无效选项，请输入 1 或 0。\n"
+        printf "\n无效选项，请输入 1、2 或 0。\n"
         sleep 1
         ;;
     esac

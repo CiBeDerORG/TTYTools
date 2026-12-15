@@ -1,15 +1,15 @@
 # TTYTools
 
-A lightweight macOS command-line toolbox. The first iteration provides an interactive menu and a system-monitor entry.
+A lightweight macOS command-line toolbox.
 
 ## Requirements
 
 - macOS 14 or later
-- Apple Silicon (arm64)
+- Apple Silicon (arm64) for the hardware monitor
 - [Homebrew](https://brew.sh/)
 - [macmon](https://github.com/vladkens/macmon) for hardware metrics
 
-Install the metrics provider:
+Install the monitor dependency:
 
 ```bash
 brew install macmon
@@ -23,20 +23,28 @@ cd TTYTools
 ./ttytools
 ```
 
-If the executable bit was not preserved:
-
-```bash
-chmod +x ./ttytools
-./ttytools
-```
-
 ## Menu
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
+2. **AI Lite Mode** — conservative macOS housekeeping with a restore path.
 0. **Exit**
 
-The monitor is read-only. It does not change fan speeds or system settings. TTYTools itself does not require `sudo`; if macmon is missing, the menu offers to install it with Homebrew after confirmation.
+## AI Lite Mode
 
-## Design note
+The first version intentionally avoids disabling Apple system daemons or changing SIP.
 
-This first version deliberately reuses macmon as the sensor provider instead of reimplementing Apple Silicon's private sensor interfaces. That keeps the initial script small and avoids a privileged helper. The provider can later be replaced by the macmon Rust library or a native TTYTools implementation without changing the menu contract.
+- **Spotlight on external model volumes:** detects mounted external physical disks and lets the user explicitly select a model-only volume. It runs `sudo mdutil -i off <volume>` to stop indexing that volume. It does not touch the internal startup volume, erase the existing index, or disable Spotlight globally.
+- **Restore:** TTYTools records only volumes it changed. The restore action runs `sudo mdutil -i on <volume>` for those volumes. If a volume is disconnected, its restore entry is retained.
+- **Memory/process report:** displays memory pressure and the top RSS processes. RSS values must not be summed as unique physical memory because processes can share mapped pages.
+- **Login Items:** opens macOS System Settings so the user can manually disable unnecessary third-party login/background items.
+
+Spotlight indexing changes mainly reduce background indexing I/O/CPU activity; they do not guarantee a fixed RAM saving. Do not select an external disk that also contains documents you rely on finding through Spotlight.
+
+TTYTools does not automatically disable Siri, Apple Intelligence, iCloud, network services, SSH, GPU drivers, thermal management, system LaunchDaemons, or SIP. These are deliberately left untouched because their effects vary by macOS version and they may affect features or model operation.
+
+## Design principles
+
+- CLI-first and no always-running TTYTools daemon.
+- System features are invoked only when selected.
+- Changes made by TTYTools are recorded and reversible.
+- No Docker, Node.js, Python runtime, or database is required.
