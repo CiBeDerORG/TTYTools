@@ -553,7 +553,9 @@ ttytools_opt_restore_siri() {
 
 
 ttytools_opt_airdrop_profile_is_installed() {
-  profiles show -type configuration 2>/dev/null | grep -Fq "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID"
+  local profile_output
+  profile_output="$(profiles show -type configuration 2>/dev/null)" || return 2
+  printf "%s\n" "$profile_output" | grep -Fq "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID"
 }
 
 ttytools_opt_disable_airdrop() {
@@ -565,14 +567,22 @@ ttytools_opt_disable_airdrop() {
     return
   fi
 
-  if ttytools_opt_airdrop_profile_is_installed; then
-    printf "\nTTYTools 的 AirDrop 禁用配置描述文件已经安装。\n"
-    printf "AirDrop 已被系统限制禁用。\n"
-    printf "如需恢复，请使用菜单 10「恢复所有 TTYTools 修改」。\n"
-    printf "如果该描述文件是由组织 MDM 强制安装的，TTYTools 不会尝试移除它。\n"
-    ttytools_opt_pause
-    return
-  fi
+  ttytools_opt_airdrop_profile_is_installed
+  local profile_status=$?
+  case "$profile_status" in
+    0)
+      printf "\nTTYTools 的 AirDrop 禁用配置描述文件已经安装。\n"
+      printf "AirDrop 已被系统限制禁用。\n"
+      printf "如需恢复，请使用菜单 10「恢复所有 TTYTools 修改」。\n"
+      ttytools_opt_pause
+      return
+      ;;
+    2)
+      printf "\n无法读取当前配置描述文件列表，为避免重复安装或误判，本次停止。\n"
+      ttytools_opt_pause
+      return
+      ;;
+  esac
 
   printf "\n此操作通过 macOS 官方 Restrictions 配置描述文件禁用 AirDrop 的发送和接收功能。\n"
   printf "需要在系统设置中手动审核并安装配置描述文件；TTYTools 不会绕过系统安装确认。\n"
@@ -664,8 +674,17 @@ MOBILECONFIG
 }
 
 ttytools_opt_restore_airdrop() {
-  if ! ttytools_opt_airdrop_profile_is_installed; then
+  ttytools_opt_airdrop_profile_is_installed
+  local profile_status=$?
+
+  if [ "$profile_status" -eq 2 ]; then
+    printf "\n无法读取配置描述文件列表，暂不清除 AirDrop 恢复记录。\n"
+    return 1
+  fi
+
+  if [ "$profile_status" -eq 1 ]; then
     rm -f "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+    printf "未检测到 TTYTools AirDrop 配置描述文件；已清理待安装文件和状态记录。\n"
     return 0
   fi
 
@@ -805,13 +824,19 @@ ttytools_opt_show_status() {
   fi
 
   printf "\nAirDrop 状态："
-  if ttytools_opt_airdrop_profile_is_installed; then
-    printf "已通过 TTYTools 配置描述文件禁用（可恢复）\n"
-  elif [ -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
-    printf "配置描述文件已生成，尚未检测到安装\n"
-  else
-    printf "未由 TTYTools 禁用\n"
-  fi
+  ttytools_opt_airdrop_profile_is_installed
+  local airdrop_status=$?
+  case "$airdrop_status" in
+    0) printf "已通过 TTYTools 配置描述文件禁用（可恢复）\n" ;;
+    1)
+      if [ -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
+        printf "配置描述文件已生成，尚未检测到安装\n"
+      else
+        printf "未由 TTYTools 禁用\n"
+      fi
+      ;;
+    *) printf "无法读取配置描述文件列表，状态未知\n" ;;
+  esac
 
   printf "\nFaceTime：需在 FaceTime → 设置 → 通用中手动退出登录；重新登录即可恢复。\n"
   printf "iCloud：需在 Apple Account 设置中逐项关闭同步，或手动退出整个账号；TTYTools 不会自动处理账号凭据。\n"
@@ -833,7 +858,7 @@ ttytools_opt_show_status() {
 ttytools_opt_restore_all() {
   ttytools_opt_require_macos || return
 
-  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] && ! ttytools_opt_airdrop_profile_is_installed; then
+  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" ] && [ ! -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
     printf "\n没有需要恢复的 TTYTools 修改。\n"
     ttytools_opt_pause
     return
