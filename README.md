@@ -34,7 +34,11 @@ The launcher starts Splash in the background by default, so closing the terminal
 ./start-splash.sh --logs --port 8001       # follow logs for another port
 ./start-splash.sh --status --port 8000    # inspect startup/readiness
 ./start-splash.sh --stop --port 8000      # stop the background server
+./start-splash.sh --gpu-memory 24         # interactive setup, GPU limit set to 24 GiB
+./start-splash.sh -y --gpu-memory 23      # non-interactive setup, GPU limit set to 23 GiB
 ```
+
+The GPU limit accepts 17–24 GiB; the default remains 21 GiB. The limit is not preallocated memory. On a 24 GB unified-memory Mac, choosing 24 GiB can leave little practical headroom for macOS and other processes, so monitor memory pressure.
 
 Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `--foreground` when you want the original interactive, live-log behavior.
 
