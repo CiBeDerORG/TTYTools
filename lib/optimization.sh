@@ -69,6 +69,7 @@ ttytools_opt_is_model_volume() {
 
 ttytools_opt_scan_external_volumes() {
   TTYTOOLS_OPT_VOLUMES=()
+  TTYTOOLS_OPT_VOLUME_COUNT=0
 
   local volume
   local info
@@ -76,7 +77,8 @@ ttytools_opt_scan_external_volumes() {
     [ -d "$volume" ] || continue
     info="$(/usr/sbin/diskutil info "$volume" 2>/dev/null || true)"
     if printf "%s\n" "$info" | grep -Eiq 'Device Location:[[:space:]]*External'; then
-      TTYTOOLS_OPT_VOLUMES[${#TTYTOOLS_OPT_VOLUMES[@]}]="$volume"
+      TTYTOOLS_OPT_VOLUMES[$TTYTOOLS_OPT_VOLUME_COUNT]="$volume"
+      TTYTOOLS_OPT_VOLUME_COUNT=$((TTYTOOLS_OPT_VOLUME_COUNT + 1))
     fi
   done
 }
@@ -91,7 +93,7 @@ ttytools_opt_apply_spotlight() {
   fi
 
   ttytools_opt_scan_external_volumes
-  if [ "${#TTYTOOLS_OPT_VOLUMES[@]}" -eq 0 ]; then
+  if [ "$TTYTOOLS_OPT_VOLUME_COUNT" -eq 0 ]; then
     printf "\n没有检测到已挂载的外置物理磁盘。\n"
     printf "本功能只处理外置磁盘，不会关闭 Mac 内置启动盘的 Spotlight。\n"
     ttytools_opt_pause
@@ -114,7 +116,7 @@ ttytools_opt_apply_spotlight() {
   printf "该磁盘上的 Spotlight 搜索结果可能不再更新；不要选择同时存放日常文档的磁盘。\n"
 
   local choice
-  read -r -p "请选择磁盘 [0-${#TTYTOOLS_OPT_VOLUMES[@]}]：" choice
+  read -r -p "请选择磁盘 [0-$TTYTOOLS_OPT_VOLUME_COUNT]：" choice
   case "$choice" in
     0|"") return ;;
     *[!0-9]*)
@@ -124,7 +126,7 @@ ttytools_opt_apply_spotlight() {
       ;;
   esac
 
-  if [ "$choice" -lt 1 ] || [ "$choice" -gt "${#TTYTOOLS_OPT_VOLUMES[@]}" ]; then
+  if [ "$choice" -lt 1 ] || [ "$choice" -gt "$TTYTOOLS_OPT_VOLUME_COUNT" ]; then
     printf "\n选项超出范围。\n"
     ttytools_opt_pause
     return
