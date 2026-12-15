@@ -11,6 +11,9 @@ TTYTOOLS_OPT_STATE_DIR="${HOME}/Library/Application Support/TTYTools/optimizatio
 TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/spotlight-volumes.txt"
 TTYTOOLS_OPT_AGENT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/launch-agents.tsv"
 TTYTOOLS_OPT_SIRI_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/siri-preferences.tsv"
+TTYTOOLS_OPT_AIRDROP_PROFILE_ID="org.cibeder.ttytools.optimization.disable-airdrop"
+TTYTOOLS_OPT_AIRDROP_PROFILE_FILE="$TTYTOOLS_OPT_STATE_DIR/disable-airdrop.mobileconfig"
+TTYTOOLS_OPT_AIRDROP_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/airdrop-profile-installed"
 
 ttytools_opt_pause() {
   printf "\n"
@@ -548,6 +551,216 @@ ttytools_opt_restore_siri() {
 }
 
 
+
+ttytools_opt_airdrop_profile_is_installed() {
+  profiles show -type configuration 2>/dev/null | grep -Fq "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID"
+}
+
+ttytools_opt_disable_airdrop() {
+  ttytools_opt_require_macos || return
+
+  if ! command -v profiles >/dev/null 2>&1; then
+    printf "\n找不到 macOS profiles 工具，无法检查配置描述文件。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  if ttytools_opt_airdrop_profile_is_installed; then
+    printf "\nTTYTools 的 AirDrop 禁用配置描述文件已经安装。\n"
+    printf "AirDrop 已被系统限制禁用。\n"
+    printf "如需恢复，请使用菜单 10「恢复所有 TTYTools 修改」。\n"
+    printf "如果该描述文件是由组织 MDM 强制安装的，TTYTools 不会尝试移除它。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n此操作通过 macOS 官方 Restrictions 配置描述文件禁用 AirDrop 的发送和接收功能。\n"
+  printf "需要在系统设置中手动审核并安装配置描述文件；TTYTools 不会绕过系统安装确认。\n"
+  printf "安装后可在「系统设置 → 通用 → 设备管理」查看和移除该描述文件。\n\n"
+
+  local answer
+  read -r -p "生成并打开 AirDrop 禁用配置描述文件？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf "\n已取消，没有修改。\n"; ttytools_opt_pause; return ;;
+  esac
+
+  ttytools_opt_ensure_state_dir || {
+    ttytools_opt_pause
+    return
+  }
+
+  if [ -e "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
+    rm -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+  fi
+
+  (umask 077
+  cat > "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" <<'MOBILECONFIG'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>PayloadDescription</key>
+      <string>Disables AirDrop on this Mac.</string>
+      <key>PayloadDisplayName</key>
+      <string>TTYTools AirDrop Restriction</string>
+      <key>PayloadIdentifier</key>
+      <string>org.cibeder.ttytools.optimization.disable-airdrop.restrictions</string>
+      <key>PayloadType</key>
+      <string>com.apple.applicationaccess</string>
+      <key>PayloadUUID</key>
+      <string>7F3A3E51-7F31-4D8B-90A2-2A3B9D27A6F1</string>
+      <key>PayloadVersion</key>
+      <integer>1</integer>
+      <key>allowAirDrop</key>
+      <false/>
+    </dict>
+  </array>
+  <key>PayloadDescription</key>
+  <string>Disables AirDrop. Created by TTYTools and removable from Device Management.</string>
+  <key>PayloadDisplayName</key>
+  <string>TTYTools - Disable AirDrop</string>
+  <key>PayloadIdentifier</key>
+  <string>org.cibeder.ttytools.optimization.disable-airdrop</string>
+  <key>PayloadOrganization</key>
+  <string>TTYTools</string>
+  <key>PayloadRemovalDisallowed</key>
+  <false/>
+  <key>PayloadScope</key>
+  <string>System</string>
+  <key>PayloadUUID</key>
+  <string>5A9C9A0D-1E2B-4B5C-9D5D-DA7B0F3E1A20</string>
+  <key>PayloadVersion</key>
+  <integer>1</integer>
+</dict>
+</plist>
+MOBILECONFIG
+  ) || {
+    rm -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+    printf "\n生成配置描述文件失败。\n"
+    ttytools_opt_pause
+    return
+  }
+
+  chmod 600 "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+  printf "\n配置描述文件已生成：\n%s\n" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+  if ! open "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" 2>/dev/null; then
+    printf "\n当前没有可用的图形会话。请登录 Mac 桌面后双击上述文件安装。\n"
+  fi
+
+  printf "\n请在系统设置中审核并安装「TTYTools - Disable AirDrop」。\n"
+  read -r -p "安装完成后按回车，TTYTools 将检查安装状态..." _
+  if ttytools_opt_airdrop_profile_is_installed; then
+    printf "%s\n" "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID" > "$TTYTOOLS_OPT_AIRDROP_STATE_FILE"
+    printf "\n已检测到配置描述文件，AirDrop 已由系统策略禁用。\n"
+  else
+    printf "\n尚未检测到配置描述文件安装。没有记录为已关闭；你可以稍后重新运行此菜单。\n"
+    printf "待安装文件仍保留在：%s\n" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+  fi
+  ttytools_opt_pause
+}
+
+ttytools_opt_restore_airdrop() {
+  if ! ttytools_opt_airdrop_profile_is_installed; then
+    rm -f "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+    return 0
+  fi
+
+  printf "\n正在移除 TTYTools 创建的 AirDrop 限制配置描述文件……\n"
+  if profiles remove -type configuration -identifier "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID"; then
+    rm -f "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+    printf "已移除 TTYTools AirDrop 限制，系统默认 AirDrop 功能恢复。\n"
+    return 0
+  fi
+
+  printf "当前用户权限不足，尝试请求管理员权限……\n"
+  if sudo profiles remove -type configuration -identifier "$TTYTOOLS_OPT_AIRDROP_PROFILE_ID"; then
+    rm -f "$TTYTOOLS_OPT_AIRDROP_STATE_FILE" "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE"
+    printf "已移除 TTYTools AirDrop 限制，系统默认 AirDrop 功能恢复。\n"
+    return 0
+  fi
+
+  printf "\n自动移除失败。请到「系统设置 → 通用 → 设备管理」手动移除：TTYTools - Disable AirDrop。\n"
+  printf "恢复记录会保留，之后可以再次尝试。\n"
+  open "x-apple.systempreferences:com.apple.DeviceManagement-Settings.extension" 2>/dev/null || open -a "System Settings" 2>/dev/null || true
+  return 1
+}
+
+ttytools_opt_close_facetime() {
+  ttytools_opt_require_macos || return
+
+  printf "\n关闭 FaceTime 的受支持方式是退出 FaceTime 自身登录，不需要退出整个 Apple Account。\n"
+  printf "退出后，这台 Mac 将不能通过 FaceTime 拨打或接听电话；以后可重新登录恢复。\n"
+  printf "此操作不会自动退出 iCloud、iMessage 或 App Store。\n\n"
+
+  local answer
+  read -r -p "打开 FaceTime，准备手动退出 FaceTime 登录？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf "\n已取消。\n"; ttytools_opt_pause; return ;;
+  esac
+
+  if open -a "FaceTime" 2>/dev/null; then
+    printf "\nFaceTime 已打开。请按以下步骤操作：\n"
+  else
+    printf "\n无法从当前终端打开图形应用。请在 Mac 桌面手动打开 FaceTime。\n"
+  fi
+  printf "  1. 菜单栏选择 FaceTime → 设置（Settings）\n"
+  printf "  2. 打开「通用」（General）\n"
+  printf "  3. 点击「退出登录」（Sign Out）\n"
+  printf "\nApple 不提供稳定、受支持的命令行接口来替用户完成 FaceTime 账号登出；TTYTools 不读取或保存 Apple Account 凭据。\n"
+  printf "恢复时在 FaceTime 中重新登录即可。\n"
+  ttytools_opt_pause
+}
+
+ttytools_opt_manage_icloud() {
+  ttytools_opt_require_macos || return
+
+  while true; do
+    printf "\n\033[1;36miCloud 管理\033[0m\n"
+    printf "  1. 打开 iCloud 功能设置（逐项关闭同步，推荐）\n"
+    printf "  2. 打开 Apple Account 设置，准备退出整个账号\n"
+    printf "  0. 返回\n\n"
+
+    local choice
+    read -r -p "请选择功能 [0-2]：" choice || return
+    case "$choice" in
+      1)
+        printf "\n即将打开 Apple Account → iCloud。\n"
+        printf "你可以按需关闭 iCloud Drive、照片、钥匙串、通讯录、日历、备忘录等单项同步。\n"
+        printf "逐项关闭比退出整个 Apple Account 影响更小；关闭某项后，相关数据同步会停止。\n"
+        open "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings?iCloud" 2>/dev/null || open -a "System Settings" 2>/dev/null || true
+        ttytools_opt_pause
+        ;;
+      2)
+        printf "\n\033[1;31m重要：退出整个 Apple Account 不只是关闭 iCloud。\033[0m\n"
+        printf "它还会退出 App Store、iMessage、FaceTime 等 Apple 服务，并关闭「查找」、iCloud Drive、照片、钥匙串等关联功能。\n"
+        printf "Apple 说明：退出时，iCloud 数据可能从这台 Mac 移除；系统会询问是否保留副本。请先确认数据已同步，并选择需要保留在本机的数据。\n"
+        printf "TTYTools 不会自动点击最终的「退出登录」，也不会保存账号密码或验证码。\n\n"
+        local confirm
+        read -r -p "如果确认要退出整个 Apple Account，请输入 SIGN OUT：" confirm
+        if [ "$confirm" = "SIGN OUT" ]; then
+          open "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings" 2>/dev/null || open -a "System Settings" 2>/dev/null || true
+          printf "\n请在 Apple Account 设置中点击「退出登录」，仔细阅读数据保留提示后再确认。\n"
+          printf "以后恢复时，需要在此处重新登录 Apple Account，并重新启用需要的 iCloud 同步项目。\n"
+        else
+          printf "\n确认文本不匹配，已取消。\n"
+        fi
+        ttytools_opt_pause
+        ;;
+      0) return ;;
+      *)
+        printf "\n无效选项，请输入 0、1 或 2。\n"
+        sleep 1
+        ;;
+    esac
+  done
+}
+
+
 ttytools_opt_open_login_items() {
   ttytools_opt_require_macos || return
 
@@ -591,6 +804,18 @@ ttytools_opt_show_status() {
     esac
   fi
 
+  printf "\nAirDrop 状态："
+  if ttytools_opt_airdrop_profile_is_installed; then
+    printf "已通过 TTYTools 配置描述文件禁用（可恢复）\n"
+  elif [ -f "$TTYTOOLS_OPT_AIRDROP_PROFILE_FILE" ]; then
+    printf "配置描述文件已生成，尚未检测到安装\n"
+  else
+    printf "未由 TTYTools 禁用\n"
+  fi
+
+  printf "\nFaceTime：需在 FaceTime → 设置 → 通用中手动退出登录；重新登录即可恢复。\n"
+  printf "iCloud：需在 Apple Account 设置中逐项关闭同步，或手动退出整个账号；TTYTools 不会自动处理账号凭据。\n"
+
   if [ -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
     printf "\n已由 TTYTools 关闭索引的外置磁盘：\n"
     local volume
@@ -608,13 +833,13 @@ ttytools_opt_show_status() {
 ttytools_opt_restore_all() {
   ttytools_opt_require_macos || return
 
-  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ]; then
+  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] && ! ttytools_opt_airdrop_profile_is_installed; then
     printf "\n没有需要恢复的 TTYTools 修改。\n"
     ttytools_opt_pause
     return
   fi
 
-  printf "\n将恢复 TTYTools 管理的 LaunchAgent、Siri 和 Spotlight 修改。\n"
+  printf "\n将恢复 TTYTools 管理的 LaunchAgent、Siri、AirDrop 配置描述文件和 Spotlight 修改。FaceTime/iCloud 的账号操作需手动重新登录。\n"
   local answer
   read -r -p "确认恢复？[y/N] " answer
   case "$answer" in
@@ -628,8 +853,10 @@ ttytools_opt_restore_all() {
   local spotlight_result=$?
   ttytools_opt_restore_siri
   local siri_result=$?
+  ttytools_opt_restore_airdrop
+  local airdrop_result=$?
 
-  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ] && [ "$siri_result" -eq 0 ]; then
+  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ] && [ "$siri_result" -eq 0 ] && [ "$airdrop_result" -eq 0 ]; then
     printf "\n恢复操作已完成。\n"
   else
     printf "\n部分项目恢复失败，失败项目仍保留在状态记录中，可再次尝试。\n"
@@ -652,27 +879,33 @@ ttytools_optimization_menu() {
     printf "仅管理第三方用户后台项和指定外置模型盘；不碰 Apple 核心服务。\n\n"
     printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
     printf "  2. 关闭 Siri（可恢复）\n"
-    printf "  3. 关闭指定外置模型磁盘的 Spotlight 索引\n"
-    printf "  4. 打开系统登录项设置（检查新版后台项目）\n"
-    printf "  5. 查看内存压力和高内存进程\n"
-    printf "  6. 查看当前精简状态\n"
-    printf "  7. 恢复所有 TTYTools 修改\n"
+    printf "  3. 禁用 AirDrop（系统配置描述文件，可恢复）\n"
+    printf "  4. 关闭 FaceTime（退出 FaceTime 登录）\n"
+    printf "  5. 管理/关闭 iCloud（逐项关闭或退出 Apple Account）\n"
+    printf "  6. 关闭指定外置模型磁盘的 Spotlight 索引\n"
+    printf "  7. 打开系统登录项设置（检查新版后台项目）\n"
+    printf "  8. 查看内存压力和高内存进程\n"
+    printf "  9. 查看当前精简状态\n"
+    printf " 10. 恢复所有 TTYTools 修改\n"
     printf "  0. 返回主菜单\n\n"
 
     local choice
-    read -r -p "请选择功能 [0-7]：" choice || return
+    read -r -p "请选择功能 [0-10]：" choice || return
 
     case "$choice" in
       1) ttytools_opt_manage_agents ;;
       2) ttytools_opt_disable_siri ;;
-      3) ttytools_opt_apply_spotlight ;;
-      4) ttytools_opt_open_login_items ;;
-      5) ttytools_opt_memory_report ;;
-      6) ttytools_opt_show_status ;;
-      7) ttytools_opt_restore_all ;;
+      3) ttytools_opt_disable_airdrop ;;
+      4) ttytools_opt_close_facetime ;;
+      5) ttytools_opt_manage_icloud ;;
+      6) ttytools_opt_apply_spotlight ;;
+      7) ttytools_opt_open_login_items ;;
+      8) ttytools_opt_memory_report ;;
+      9) ttytools_opt_show_status ;;
+      10) ttytools_opt_restore_all ;;
       0) return ;;
       *)
-        printf "\n无效选项，请输入 0-7。\n"
+        printf "\n无效选项，请输入 0-10。\n"
         sleep 1
         ;;
     esac
