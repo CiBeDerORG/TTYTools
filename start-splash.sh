@@ -507,27 +507,62 @@ def save(model, model_dir=""):
 
 
 def local_id(path):
-    """Return a stable API model name for a local GGUF/MLX target."""
-    path = os.path.expanduser(path)
-    names = []
-    if os.path.isdir(path):
+    """Return a stable API model name that always retains a GGUF quantization suffix."""
+    path = os.path.abspath(os.path.expanduser(path))
+    variant = None
+    model_name = ""
+    target_dir = path
+
+    if os.path.isfile(path) and path.lower().endswith(".gguf"):
+        filename = os.path.basename(path)
+        if not is_main_gguf(filename):
+            raise ValueError(f"这不是可启动的 GGUF 主模型文件：{filename}")
+        model_name, variant = gguf_identity(filename)
+        target_dir = os.path.dirname(path)
+    elif os.path.isdir(path):
         try:
-            names = [n for n in os.listdir(path) if n.lower().endswith(".gguf")]
-        except OSError:
-            names = []
-    if names:
-        name = os.path.splitext(sorted(names)[0])[0]
-        name = re.sub(r"-\d{5}-of-\d{5}$", "", name, flags=re.I)
-        name = re.sub(
-            r"-(?:UD-Q\d+(?:_[A-Z0-9]+)+|IQ\d+(?:_[A-Z0-9]+)+|Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)$",
-            "", name, flags=re.I,
-        )
-    elif os.path.isfile(path):
-        name = os.path.splitext(os.path.basename(path))[0]
-        name = re.sub(r"-\d{5}-of-\d{5}$", "", name, flags=re.I)
+            files = os.listdir(path)
+        except OSError as exc:
+            raise ValueError(f"无法读取模型目录：{path}（{exc}）") from exc
+
+        # MLX directories use their directory name and are not GGUF quantizations.
+        is_mlx = "config.json" in files and any(name.endswith(".safetensors") for name in files)
+        if is_mlx:
+            model_name = os.path.basename(os.path.normpath(path))
+        else:
+            gguf_files = [name for name in files if is_main_gguf(name)]
+            identities = {gguf_identity(name) for name in gguf_files}
+            if len(identities) > 1:
+                raise ValueError(
+                    "该目录包含多个 GGUF 模型或量化版本，无法生成唯一模型名称。"
+                    "请在模型列表中选择具体量化版本，或直接输入对应 GGUF 文件。"
+                )
+            if identities:
+                model_name, variant = next(iter(identities))
+            else:
+                model_name = os.path.basename(os.path.normpath(path))
     else:
-        name = os.path.basename(os.path.normpath(path))
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", name).strip("-._").lower() or "model"
+        model_name = os.path.basename(os.path.normpath(path))
+
+    # Some repositories put unquantized shard filenames inside a quantization
+    # subdirectory, e.g. <model>-GGUF/IQ4_XS. Preserve that directory variant too.
+    folder_variant = re.fullmatch(
+        r"(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)",
+        os.path.basename(os.path.normpath(target_dir)),
+        flags=re.I,
+    )
+    if variant is None and folder_variant:
+        parent_name = os.path.basename(os.path.dirname(target_dir))
+        if parent_name.lower().endswith("-gguf"):
+            model_name = re.sub(r"-GGUF$", "", parent_name, flags=re.I)
+        variant = folder_variant.group(1).upper()
+
+    base_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", model_name).strip("-._").lower() or "model"
+    variant_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", variant or "").strip("-._").lower()
+    # Reserve room for the quantization suffix so long model names cannot truncate it.
+    suffix = "-" + variant_slug if variant_slug else ""
+    base_limit = max(1, 80 - len(suffix))
+    slug = base_slug[:base_limit].rstrip("-._") + suffix
     return "local/" + slug[:80]
 
 
@@ -681,8 +716,13 @@ def choose_local():
         if answer.isdigit() and 1 <= int(answer) <= len(shown):
             label, selected_path = shown[int(answer) - 1]
             selected_path = os.path.abspath(os.path.expanduser(selected_path))
-            model_name = local_id(selected_path)
+            try:
+                model_name = local_id(selected_path)
+            except ValueError as exc:
+                print("无法确定唯一的模型/量化版本：" + str(exc))
+                return None
             print(f"\n已选择：{label}")
+            print(f"API 模型名称（包含量化版本）：{model_name}")
             print(f"模型目录：{selected_path}")
             return model_name, selected_path
         print("编号无效，请重新输入。")
@@ -693,12 +733,20 @@ def manual_path_or_id(value):
     value = os.path.expanduser(value.strip())
     if os.path.isdir(value):
         path = os.path.abspath(value)
-        return local_id(path), path
+        try:
+            return local_id(path), path
+        except ValueError as exc:
+            print(str(exc))
+            return None
     if os.path.isfile(value):
         if value.lower().endswith(".gguf"):
             parent = os.path.dirname(os.path.abspath(value))
             print("提示：检测到你输入的是 GGUF 文件，将使用其所在目录作为模型目录。")
-            return local_id(value), parent
+            try:
+                return local_id(value), parent
+            except ValueError as exc:
+                print(str(exc))
+                return None
         print("不支持直接选择该文件，请输入包含模型文件的目录。")
         return None
     # Non-path input is interpreted as Hugging Face OWNER/REPO[:VARIANT].
@@ -800,7 +848,16 @@ def main():
             print("上次选择的本地模型路径已不存在：" + last_model_dir, file=sys.stderr)
             print("请交互运行脚本重新选择模型。", file=sys.stderr)
             sys.exit(3)
-        save(last_model, last_model_dir)
+        selected_model = last_model
+        if last_model_dir:
+            try:
+                selected_model = local_id(last_model_dir)
+            except ValueError as exc:
+                print("无法唯一识别上次本地模型：" + str(exc), file=sys.stderr)
+                sys.exit(3)
+            if selected_model != last_model:
+                print("已更新上次模型标识（现在包含量化版本）：" + selected_model)
+        save(selected_model, last_model_dir)
         return
 
     print("\n模型选择")
@@ -811,8 +868,19 @@ def main():
             if last_model_dir and not os.path.exists(os.path.expanduser(last_model_dir)):
                 print("上次本地模型路径不存在，请重新选择。")
             else:
-                save(last_model, last_model_dir)
-                return
+                selected_model = last_model
+                if last_model_dir:
+                    try:
+                        selected_model = local_id(last_model_dir)
+                    except ValueError as exc:
+                        print("无法唯一识别上次本地模型：" + str(exc))
+                        choice = "l"
+                        selected_model = ""
+                    if selected_model and selected_model != last_model:
+                        print("已更新上次模型标识（现在包含量化版本）：" + selected_model)
+                if selected_model:
+                    save(selected_model, last_model_dir)
+                    return
     else:
         choice = prompt_input("请选择模型来源：l=检索本地模型、h=搜索 Hugging Face、m=手动输入：").strip().lower()
 
