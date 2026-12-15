@@ -235,24 +235,63 @@ save_model_config() {
   mv "$tmp_file" "$CONFIG_FILE"
 }
 
+SAVED_KEY=""
+KEYCHAIN_READABLE=1
+KEYCHAIN_READ_ERROR=""
+KEYCHAIN_WRITE_ERROR=""
+
 get_saved_key() {
   local service="$1" account="$2"
   local result status
+  SAVED_KEY=""
+  KEYCHAIN_READ_ERROR=""
+
   if result=$(security find-generic-password -s "$service" -a "$account" -w 2>&1); then
-    printf '%s' "$result"
+    SAVED_KEY="$result"
+    KEYCHAIN_READABLE=1
+    return 0
   else
     status=$?
-    # security returns 44 for an item that does not exist.
-    if [[ "$status" -ne 44 ]]; then
-      printf '无法读取 Splash 钥匙串：%s\n' "$result" >&2
-      return "$status"
+    # security returns 44 when the requested item does not exist.
+    if [[ "$status" -eq 44 ]]; then
+      KEYCHAIN_READABLE=1
+      return 0
     fi
+
+    KEYCHAIN_READABLE=0
+    KEYCHAIN_READ_ERROR="\${result:-security exited with status $status}"
+    return 1
   fi
 }
 
 save_key() {
   local value="$1"
-  security add-generic-password -U -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w "$value" >/dev/null
+  local result status
+  KEYCHAIN_WRITE_ERROR=""
+
+  if result=$(security add-generic-password -U -s "$KEYCHAIN_SERVICE" -a "$KEYCHAIN_ACCOUNT" -w "$value" 2>&1); then
+    return 0
+  else
+    status=$?
+    KEYCHAIN_WRITE_ERROR="\${result:-security exited with status $status}"
+    return 1
+  fi
+}
+
+show_keychain_unlock_help() {
+  echo "当前 SSH/终端会话无法访问 macOS 登录钥匙串。"
+  if [[ -e "$HOME/Library/Keychains/login.keychain-db" ]]; then
+    printf '可以先解锁登录钥匙串，再重新运行：\n  security unlock-keychain "%s"\n' "$HOME/Library/Keychains/login.keychain-db"
+  else
+    echo '可以先执行 security list-keychains -d user 查看登录钥匙串路径。'
+  fi
+  echo "TTYTools 不会要求你把 Mac 登录密码写入脚本或配置文件。"
+}
+
+show_keychain_save_warning() {
+  echo "警告：API Key 未能保存到 macOS 钥匙串：\${KEYCHAIN_WRITE_ERROR:-未知错误}"
+  echo "当前启动仍会使用本次输入的 API Key，但下次运行可能需要重新输入。"
+  echo "如需持久保存，请解锁登录钥匙串后重新运行脚本并保存密钥。"
 }
 
 # 1) GPU memory selection. Splash's G suffix and sysctl's MB value are binary units.
@@ -829,47 +868,79 @@ DRAFT_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["dr
 MMPROJ="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mmproj"])' "$MODEL_RESULT")"
 IMAGE_ENABLED="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["image_enabled"]))' "$MODEL_RESULT")"
 
-# 3) API key: use the selected Keychain entry for this launch.
+# 3) API key: use Keychain when available; allow SSH sessions to continue safely.
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
-  API_KEY="$(get_saved_key Splash 'API key')"
+  if ! get_saved_key Splash 'API key'; then
+    echo "无法读取 Splash.app 的钥匙串条目：$KEYCHAIN_READ_ERROR" >&2
+    show_keychain_unlock_help >&2
+    exit 1
+  fi
+  API_KEY="$SAVED_KEY"
   if [[ -z "$API_KEY" ]]; then
     echo 'Splash.app 的钥匙串条目里没有 API Key。请在 App 中检查。' >&2
     exit 1
   fi
 elif [[ "$AUTO" -eq 1 ]]; then
-  SAVED_KEY="$(get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT")"
+  if ! get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT"; then
+    echo "自动模式无法读取之前保存的 API Key：$KEYCHAIN_READ_ERROR" >&2
+    show_keychain_unlock_help >&2
+    echo "为避免误生成新密钥并导致已有客户端无法连接，自动模式已停止。" >&2
+    exit 1
+  fi
+
   if [[ "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
     API_KEY=""
   elif [[ -n "$SAVED_KEY" ]]; then
     API_KEY="$SAVED_KEY"
   else
     API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-    save_key "$API_KEY"
-    echo
-    echo "首次自动执行：已生成 API Key 并保存到 macOS 钥匙串，请复制保存："
+    if save_key "$API_KEY"; then
+      echo
+      echo "首次自动执行：已生成 API Key 并保存到 macOS 钥匙串，请复制保存："
+    else
+      echo
+      show_keychain_save_warning
+      echo "本次自动启动生成的临时 API Key，请复制保存："
+    fi
     printf '%s\n' "$API_KEY"
   fi
 else
-  SAVED_KEY="$(get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT")"
-  echo
-  if [[ "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
-    echo "当前认证状态：关闭"
-  elif [[ -n "$SAVED_KEY" ]]; then
-    echo "当前已有 API Key（已保存在 macOS 钥匙串，不显示明文）。"
-  else
-    echo "尚无已保存的 API Key；直接回车将自动生成一个。"
+  if ! get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT"; then
+    echo
+    echo "警告：无法读取之前保存的 API Key：$KEYCHAIN_READ_ERROR"
+    show_keychain_unlock_help
+    echo "你仍可继续启动：输入一个新的 API Key，或直接回车生成仅供本次启动使用的密钥。"
+    echo "本次密钥若无法写入钥匙串，下次运行时需要重新输入。"
   fi
-  read -r -s -p "输入新的 API Key（回车沿用上次；输入 - 关闭认证）：" key_input
+
   echo
-  if [[ -z "$key_input" ]]; then
+  if [[ "$KEYCHAIN_READABLE" -eq 1 ]]; then
     if [[ "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
-      API_KEY=""
+      echo "当前认证状态：关闭"
     elif [[ -n "$SAVED_KEY" ]]; then
+      echo "当前已有 API Key（已保存在 macOS 钥匙串，不显示明文）。"
+    else
+      echo "尚无已保存的 API Key；直接回车将自动生成一个。"
+    fi
+    read -r -s -p "输入新的 API Key（回车沿用上次；输入 - 关闭认证）：" key_input
+  else
+    read -r -s -p "输入新的 API Key（回车生成本次临时密钥；输入 - 关闭认证）：" key_input
+  fi
+  echo
+
+  if [[ -z "$key_input" ]]; then
+    if [[ "$KEYCHAIN_READABLE" -eq 1 && "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
+      API_KEY=""
+    elif [[ "$KEYCHAIN_READABLE" -eq 1 && -n "$SAVED_KEY" ]]; then
       API_KEY="$SAVED_KEY"
     else
       API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-      save_key "$API_KEY"
-      echo "已生成并保存 API Key，请复制保存："
+      if save_key "$API_KEY"; then
+        echo "已生成并保存 API Key，请复制保存："
+      else
+        show_keychain_save_warning
+        echo "本次启动使用的 API Key，请复制保存："
+      fi
       printf '%s\n' "$API_KEY"
     fi
   elif [[ "$key_input" == "-" ]]; then
@@ -878,18 +949,20 @@ else
       exit 1
     fi
     API_KEY=""
-    save_key "$DISABLED_SENTINEL"
-    echo "已关闭 API Key 认证。"
+    if save_key "$DISABLED_SENTINEL"; then
+      echo "已关闭 API Key 认证，并保存设置。"
+    else
+      show_keychain_save_warning
+      echo "本次启动已关闭 API Key 认证；该设置不会持久保存。"
+    fi
   else
     API_KEY="$key_input"
-    save_key "$API_KEY"
-    echo "新的 API Key 已保存到 macOS 钥匙串。"
+    if save_key "$API_KEY"; then
+      echo "新的 API Key 已保存到 macOS 钥匙串。"
+    else
+      show_keychain_save_warning
+    fi
   fi
-fi
-
-if [[ "$BIND_HOST" != 127.0.0.1 && -z "$API_KEY" ]]; then
-  echo '网络监听需要 API Key。请交互运行设置密钥，或用 --local 启动。' >&2
-  exit 1
 fi
 
 # 4) Port selection.
