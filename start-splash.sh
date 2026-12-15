@@ -741,9 +741,18 @@ def manual_path_or_id(value):
     if os.path.isfile(value):
         if value.lower().endswith(".gguf"):
             parent = os.path.dirname(os.path.abspath(value))
-            print("提示：检测到你输入的是 GGUF 文件，将使用其所在目录作为模型目录。")
+            print("提示：检测到你输入的是 GGUF 文件，将按该文件锁定具体量化版本。")
             try:
-                return local_id(value), parent
+                model_name = local_id(value)
+                # Keep the directory for a single-variant folder; keep the file
+                # path when multiple variants share a directory so -y can
+                # identify the same quantization unambiguously next time.
+                try:
+                    local_id(parent)
+                    model_path = parent
+                except ValueError:
+                    model_path = os.path.abspath(value)
+                return model_name, model_path
             except ValueError as exc:
                 print(str(exc))
                 return None
