@@ -10,6 +10,7 @@
 TTYTOOLS_OPT_STATE_DIR="${HOME}/Library/Application Support/TTYTools/optimization"
 TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/spotlight-volumes.txt"
 TTYTOOLS_OPT_AGENT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/launch-agents.tsv"
+TTYTOOLS_OPT_SIRI_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/siri-preferences.tsv"
 
 ttytools_opt_pause() {
   printf "\n"
@@ -396,6 +397,157 @@ ttytools_opt_restore_agents() {
   return "$failed"
 }
 
+
+ttytools_opt_siri_capture_pref() {
+  local domain="$1"
+  local key="$2"
+  local value
+
+  if value="$(defaults read "$domain" "$key" 2>/dev/null)"; then
+    case "$value" in
+      1|true|TRUE|yes|YES) value=true ;;
+      0|false|FALSE|no|NO) value=false ;;
+      *)
+        printf "无法识别 Siri 偏好设置类型：%s / %s（值：%s）\n" "$domain" "$key" "$value" >&2
+        return 1
+        ;;
+    esac
+    printf "%s\t%s\t1\t%s\n" "$domain" "$key" "$value"
+  else
+    printf "%s\t%s\t0\t-\n" "$domain" "$key"
+  fi
+}
+
+ttytools_opt_disable_siri() {
+  ttytools_opt_require_macos || return
+
+  if [ -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ]; then
+    printf "\nSiri 已由 TTYTools 管理，原始设置备份仍在。请使用「恢复所有 TTYTools 修改」恢复后再重新操作。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n本操作将关闭当前用户的 Siri，并同时关闭语音唤醒、键入 Siri 和锁屏 Siri。\n"
+  printf "不会关闭听写（Dictation），不会禁用 Apple 系统守护进程，也不会安装管理描述文件。\n"
+  printf "Siri 空闲时未必占用大量内存；此项主要用于停止 Siri 功能及相关监听，不承诺固定 RAM 节省量。\n\n"
+
+  local answer
+  read -r -p "确认关闭 Siri？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf "\n已取消，没有修改。\n"; ttytools_opt_pause; return ;;
+  esac
+
+  ttytools_opt_ensure_state_dir || {
+    ttytools_opt_pause
+    return
+  }
+
+  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$"
+  (umask 077; : > "$temp_file") || {
+    printf "\n无法创建 Siri 设置备份。\n"
+    ttytools_opt_pause
+    return
+  }
+
+  # Save exact prior presence/value for every Boolean preference before writing.
+  if ! ttytools_opt_siri_capture_pref "com.apple.assistant.support" "Assistant Enabled" >> "$temp_file" ||
+     ! ttytools_opt_siri_capture_pref "com.apple.Siri" "VoiceTriggerUserEnabled" >> "$temp_file" ||
+     ! ttytools_opt_siri_capture_pref "com.apple.Siri" "TypeToSiriEnabled" >> "$temp_file" ||
+     ! ttytools_opt_siri_capture_pref "com.apple.Siri" "LockscreenEnabled" >> "$temp_file" ||
+     ! ttytools_opt_siri_capture_pref "com.apple.Siri" "StatusMenuVisible" >> "$temp_file"; then
+    rm -f "$temp_file"
+    printf "\n读取原始设置失败，没有修改 Siri。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  if ! mv "$temp_file" "$TTYTOOLS_OPT_SIRI_STATE_FILE"; then
+    rm -f "$temp_file"
+    printf "\n无法保存 Siri 设置备份，没有修改 Siri。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  local failed=0
+  defaults write com.apple.assistant.support "Assistant Enabled" -bool false || failed=1
+  defaults write com.apple.Siri VoiceTriggerUserEnabled -bool false || failed=1
+  defaults write com.apple.Siri TypeToSiriEnabled -bool false || failed=1
+  defaults write com.apple.Siri LockscreenEnabled -bool false || failed=1
+  defaults write com.apple.Siri StatusMenuVisible -bool false || failed=1
+
+  if [ "$failed" -ne 0 ]; then
+    printf "\n部分 Siri 设置写入失败，正在尝试恢复修改前的设置……\n"
+    ttytools_opt_restore_siri
+    ttytools_opt_pause
+    return
+  fi
+
+  local actual
+  actual="$(defaults read com.apple.assistant.support "Assistant Enabled" 2>/dev/null || true)"
+  if [ "$actual" != "0" ] && [ "$actual" != "false" ]; then
+    printf "\nSiri 主开关未能验证为关闭状态。可能存在设备管理策略覆盖。\n"
+    printf "正在尝试恢复修改前的设置……\n"
+    ttytools_opt_restore_siri
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n已写入当前用户的 Siri 关闭设置：\n"
+  printf "  - Siri 主功能：关闭\n"
+  printf "  - 语音唤醒：关闭\n"
+  printf "  - 键入 Siri：关闭\n"
+  printf "  - 锁屏 Siri：关闭\n"
+  printf "  - 菜单栏 Siri 图标：隐藏\n"
+  printf "\n设置备份已保存。部分 macOS 版本可能需要注销或重启后，相关界面和后台进程才完全刷新。\n"
+  printf "可在「系统设置 → Siri」检查状态；若设备管理配置强制启用 Siri，用户偏好设置无法覆盖该策略。\n"
+  ttytools_opt_pause
+}
+
+ttytools_opt_restore_siri() {
+  [ -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] || return 0
+
+  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$"
+  (umask 077; : > "$temp_file") || return 1
+  local domain
+  local key
+  local present
+  local value
+  local failed=0
+
+  while IFS="$(printf '\t')" read -r domain key present value; do
+    [ -n "$domain" ] || continue
+
+    if [ "$present" = "1" ]; then
+      if defaults write "$domain" "$key" -bool "$value"; then
+        printf "已恢复 Siri 设置：%s / %s = %s\n" "$domain" "$key" "$value"
+      else
+        printf "%s\t%s\t%s\t%s\n" "$domain" "$key" "$present" "$value" >> "$temp_file"
+        printf "恢复失败，保留重试记录：%s / %s\n" "$domain" "$key"
+        failed=1
+      fi
+    else
+      if defaults read "$domain" "$key" >/dev/null 2>&1; then
+        if ! defaults delete "$domain" "$key" >/dev/null 2>&1; then
+          printf "%s\t%s\t%s\t%s\n" "$domain" "$key" "$present" "$value" >> "$temp_file"
+          printf "恢复原始未设置状态失败：%s / %s\n" "$domain" "$key"
+          failed=1
+          continue
+        fi
+      fi
+      printf "已恢复原始未设置状态：%s / %s\n" "$domain" "$key"
+    fi
+  done < "$TTYTOOLS_OPT_SIRI_STATE_FILE"
+
+  if [ -s "$temp_file" ]; then
+    mv "$temp_file" "$TTYTOOLS_OPT_SIRI_STATE_FILE"
+  else
+    rm -f "$temp_file" "$TTYTOOLS_OPT_SIRI_STATE_FILE"
+  fi
+  return "$failed"
+}
+
+
 ttytools_opt_open_login_items() {
   ttytools_opt_require_macos || return
 
@@ -420,6 +572,25 @@ ttytools_opt_show_status() {
     printf "\n没有由 TTYTools 禁用的 LaunchAgent。\n"
   fi
 
+  printf "\nSiri 状态："
+  if [ -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ]; then
+    local siri_enabled
+    siri_enabled="$(defaults read com.apple.assistant.support "Assistant Enabled" 2>/dev/null || true)"
+    if [ "$siri_enabled" = "0" ] || [ "$siri_enabled" = "false" ]; then
+      printf "已由 TTYTools 关闭（可恢复）\n"
+    else
+      printf "存在 TTYTools 备份，但当前主开关不是关闭状态\n"
+    fi
+  else
+    local siri_current
+    siri_current="$(defaults read com.apple.assistant.support "Assistant Enabled" 2>/dev/null || true)"
+    case "$siri_current" in
+      0|false) printf "当前用户偏好为关闭\n" ;;
+      1|true) printf "当前用户偏好为开启\n" ;;
+      *) printf "未设置/无法判断，请在系统设置中确认\n" ;;
+    esac
+  fi
+
   if [ -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
     printf "\n已由 TTYTools 关闭索引的外置磁盘：\n"
     local volume
@@ -437,13 +608,13 @@ ttytools_opt_show_status() {
 ttytools_opt_restore_all() {
   ttytools_opt_require_macos || return
 
-  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
+  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ]; then
     printf "\n没有需要恢复的 TTYTools 修改。\n"
     ttytools_opt_pause
     return
   fi
 
-  printf "\n将恢复 TTYTools 管理的 LaunchAgent 和 Spotlight 修改。\n"
+  printf "\n将恢复 TTYTools 管理的 LaunchAgent、Siri 和 Spotlight 修改。\n"
   local answer
   read -r -p "确认恢复？[y/N] " answer
   case "$answer" in
@@ -455,8 +626,10 @@ ttytools_opt_restore_all() {
   local agent_result=$?
   ttytools_opt_restore_spotlight
   local spotlight_result=$?
+  ttytools_opt_restore_siri
+  local siri_result=$?
 
-  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ]; then
+  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ] && [ "$siri_result" -eq 0 ]; then
     printf "\n恢复操作已完成。\n"
   else
     printf "\n部分项目恢复失败，失败项目仍保留在状态记录中，可再次尝试。\n"
@@ -478,26 +651,28 @@ ttytools_optimization_menu() {
     printf "\n\033[1;33mAI 精简模式\033[0m\n"
     printf "仅管理第三方用户后台项和指定外置模型盘；不碰 Apple 核心服务。\n\n"
     printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
-    printf "  2. 关闭指定外置模型磁盘的 Spotlight 索引\n"
-    printf "  3. 打开系统登录项设置（检查新版后台项目）\n"
-    printf "  4. 查看内存压力和高内存进程\n"
-    printf "  5. 查看当前精简状态\n"
-    printf "  6. 恢复所有 TTYTools 修改\n"
+    printf "  2. 关闭 Siri（可恢复）\n"
+    printf "  3. 关闭指定外置模型磁盘的 Spotlight 索引\n"
+    printf "  4. 打开系统登录项设置（检查新版后台项目）\n"
+    printf "  5. 查看内存压力和高内存进程\n"
+    printf "  6. 查看当前精简状态\n"
+    printf "  7. 恢复所有 TTYTools 修改\n"
     printf "  0. 返回主菜单\n\n"
 
     local choice
-    read -r -p "请选择功能 [0-6]：" choice || return
+    read -r -p "请选择功能 [0-7]：" choice || return
 
     case "$choice" in
       1) ttytools_opt_manage_agents ;;
-      2) ttytools_opt_apply_spotlight ;;
-      3) ttytools_opt_open_login_items ;;
-      4) ttytools_opt_memory_report ;;
-      5) ttytools_opt_show_status ;;
-      6) ttytools_opt_restore_all ;;
+      2) ttytools_opt_disable_siri ;;
+      3) ttytools_opt_apply_spotlight ;;
+      4) ttytools_opt_open_login_items ;;
+      5) ttytools_opt_memory_report ;;
+      6) ttytools_opt_show_status ;;
+      7) ttytools_opt_restore_all ;;
       0) return ;;
       *)
-        printf "\n无效选项，请输入 0-6。\n"
+        printf "\n无效选项，请输入 0-7。\n"
         sleep 1
         ;;
     esac

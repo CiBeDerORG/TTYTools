@@ -26,7 +26,7 @@ cd TTYTools
 ## Menu
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
-2. **AI Lite Mode** — inspect and disable selected third-party user LaunchAgents, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
+2. **AI Lite Mode** — inspect and disable selected third-party user LaunchAgents, disable Siri and its activation methods, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
 0. **Exit**
 
 ## AI Lite Mode
@@ -34,13 +34,14 @@ cd TTYTools
 This is a conservative, reversible system-trimming tool, not a bulk debloater.
 
 - **Third-party LaunchAgents:** scans only `~/Library/LaunchAgents` and `/Library/LaunchAgents`, excludes Apple-owned labels, and lets the user disable one selected item at a time. It uses `launchctl disable` to persist the disabled state and `launchctl bootout` to unload the current instance. TTYTools records the exact label and plist path, then restores with `launchctl enable` and `launchctl bootstrap`.
+- **Siri:** stores the current values of the user-level Siri preferences, then disables the main Siri switch, voice activation, Type to Siri, lock-screen access, and the menu-bar icon. Restore writes the exact previous Boolean values or removes keys that were originally unset. This is a user preference change, not an MDM-enforced restriction; a managed profile can override it. Dictation is not disabled.
 - **Spotlight:** detects mounted external physical disks and lets the user select a model-only volume. It disables indexing for that entire volume with `mdutil -i off`; it does not touch the internal startup volume or erase index files. The exact volume is recorded for restoration with `mdutil -i on`.
 - **Modern Login Items:** opens System Settings because some newer background items are registered through macOS Background Task Management rather than a standalone LaunchAgent plist.
 - **Memory report:** displays memory pressure and the top RSS processes. RSS values may include shared mappings and must not be summed as unique physical memory.
 
 Do not disable agents for software you rely on, including model runtimes, SSH/network tools, security software, input methods, backup/sync tools, or hardware utilities. Disabling a third-party agent may stop its updater, sync, menu-bar app, or background functionality.
 
-TTYTools deliberately does not modify Apple system LaunchDaemons, SIP, FileVault, SSH, networking, GPU drivers, thermal/fan management, or model services. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
+TTYTools deliberately does not modify Apple system LaunchDaemons, Siri system daemons, MDM profiles, SIP, FileVault, SSH, networking, GPU drivers, thermal/fan management, or model services. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
 
 ## Design principles
 
