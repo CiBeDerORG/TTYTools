@@ -2,17 +2,14 @@
 #
 # TTYTools AI Lite Mode
 #
-# Conservative and reversible actions only:
-# - Disable Spotlight indexing on a user-selected external model volume.
-# - Inspect memory-heavy processes.
-# - Open Login Items settings for manual review.
-#
-# Never modifies SIP, system LaunchDaemons, thermal management, SSH, or
-# the internal startup volume.
+# Manages only reversible, non-Apple per-user LaunchAgents and Spotlight
+# indexing on explicitly selected external model volumes.
+# Never modifies LaunchDaemons, SIP, SSH, networking, GPU or thermal services.
 #
 
 TTYTOOLS_OPT_STATE_DIR="${HOME}/Library/Application Support/TTYTools/optimization"
-TTYTOOLS_OPT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/spotlight-volumes.txt"
+TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/spotlight-volumes.txt"
+TTYTOOLS_OPT_AGENT_STATE_FILE="$TTYTOOLS_OPT_STATE_DIR/launch-agents.tsv"
 
 ttytools_opt_pause() {
   printf "\n"
@@ -27,20 +24,28 @@ ttytools_opt_require_macos() {
   return 0
 }
 
+ttytools_opt_ensure_state_dir() {
+  mkdir -p "$TTYTOOLS_OPT_STATE_DIR" || {
+    printf "\n无法创建状态目录：%s\n" "$TTYTOOLS_OPT_STATE_DIR"
+    return 1
+  }
+  return 0
+}
+
 ttytools_opt_memory_report() {
   ttytools_opt_require_macos || return
 
   printf "\033[1;36m内存压力\033[0m\n"
   if command -v memory_pressure >/dev/null 2>&1; then
-    memory_pressure | sed -n '1,6p'
+    memory_pressure | sed -n '1,8p'
   else
     printf "当前系统没有 memory_pressure 命令。\n"
   fi
 
-  printf "\n\033[1;36m当前 RSS 最高的 15 个进程（MB）\033[0m\n"
+  printf "\n\033[1;36m当前 RSS 最高的 20 个进程（MB）\033[0m\n"
   ps -axo pid=,rss=,comm= 2>/dev/null \
     | sort -k2,2nr \
-    | head -n 15 \
+    | head -n 20 \
     | awk '{
         pid=$1;
         rss=$2;
@@ -49,7 +54,7 @@ ttytools_opt_memory_report() {
         sub(/^[ \t]+/, "");
         printf "%-7s %9.1f MB  %s\n", pid, rss/1024, $0;
       }'
-  printf "\n提示：RSS 是进程驻留内存，多个进程可能共享内存映射；不要把 RSS 简单相加当成实际可回收内存。\n"
+  printf "\nRSS 可能包含共享映射，不能直接把各进程 RSS 相加当作实际内存占用。\n"
   ttytools_opt_pause
 }
 
@@ -95,7 +100,6 @@ ttytools_opt_apply_spotlight() {
   ttytools_opt_scan_external_volumes
   if [ "$TTYTOOLS_OPT_VOLUME_COUNT" -eq 0 ]; then
     printf "\n没有检测到已挂载的外置物理磁盘。\n"
-    printf "本功能只处理外置磁盘，不会关闭 Mac 内置启动盘的 Spotlight。\n"
     ttytools_opt_pause
     return
   fi
@@ -103,7 +107,8 @@ ttytools_opt_apply_spotlight() {
   printf "\n选择专门存放模型的外置磁盘：\n"
   local index=1
   local volume
-  for volume in "${TTYTOOLS_OPT_VOLUMES[@]}"; do
+  while [ "$index" -le "$TTYTOOLS_OPT_VOLUME_COUNT" ]; do
+    volume="${TTYTOOLS_OPT_VOLUMES[$((index - 1))]}"
     if ttytools_opt_is_model_volume "$volume"; then
       printf "  %s. %s  [检测到模型目录]\n" "$index" "$volume"
     else
@@ -112,8 +117,8 @@ ttytools_opt_apply_spotlight() {
     index=$((index + 1))
   done
   printf "  0. 返回\n"
-  printf "\n注意：关闭的是所选磁盘整个卷的 Spotlight 索引，不是单个文件夹。\n"
-  printf "该磁盘上的 Spotlight 搜索结果可能不再更新；不要选择同时存放日常文档的磁盘。\n"
+  printf "\n这会关闭所选整个外置卷的 Spotlight 索引，不是只排除模型文件夹。\n"
+  printf "不要选择还存放日常文档、且需要 Spotlight 搜索的磁盘。\n"
 
   local choice
   read -r -p "请选择磁盘 [0-$TTYTOOLS_OPT_VOLUME_COUNT]：" choice
@@ -151,14 +156,13 @@ ttytools_opt_apply_spotlight() {
     return
   fi
 
-  if [ -f "$TTYTOOLS_OPT_STATE_FILE" ] && grep -Fqx "$volume" "$TTYTOOLS_OPT_STATE_FILE"; then
-    printf "\n该磁盘已经由 TTYTools 管理。若要重新应用，请先恢复再操作。\n"
+  if [ -f "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] && grep -Fqx "$volume" "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"; then
+    printf "\n该磁盘已经由 TTYTools 管理。\n"
     ttytools_opt_pause
     return
   fi
 
-  printf "\n本操作只停止该外置磁盘的 Spotlight 索引，不删除已有索引文件。\n"
-  printf "主要减少模型文件扫描带来的后台磁盘/CPU 活动，不保证释放固定数量的 RAM。\n"
+  printf "\n该操作主要减少模型盘的索引扫描和后台 I/O，不保证释放固定数量的 RAM。\n"
   local answer
   read -r -p "确认关闭此磁盘的 Spotlight 索引？[y/N] " answer
   case "$answer" in
@@ -166,115 +170,297 @@ ttytools_opt_apply_spotlight() {
     *) printf "\n已取消，没有修改。\n"; ttytools_opt_pause; return ;;
   esac
 
-  mkdir -p "$TTYTOOLS_OPT_STATE_DIR" || {
-    printf "\n无法创建状态目录：%s\n" "$TTYTOOLS_OPT_STATE_DIR"
+  ttytools_opt_ensure_state_dir || {
     ttytools_opt_pause
     return
   }
 
-  printf "\n需要管理员权限来修改 Spotlight 索引状态。\n"
-  sudo -v || {
-    printf "\n未获得管理员权限，没有修改。\n"
+  # Persist the rollback entry before changing the system.
+  if ! printf "%s\n" "$volume" >> "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"; then
+    printf "\n无法保存恢复记录，本次取消。\n"
     ttytools_opt_pause
     return
-  }
+  fi
 
-  if sudo mdutil -i off "$volume"; then
-    printf "%s\n" "$volume" >> "$TTYTOOLS_OPT_STATE_FILE"
-    printf "\n已关闭索引，并记录原状态。以后可在精简模式中恢复。\n"
-    printf "当前状态：\n"
-    mdutil -s "$volume" 2>&1
+  printf "\n需要管理员权限修改 Spotlight 索引状态。\n"
+  if ! sudo mdutil -i off "$volume"; then
+    printf "\n关闭索引失败；恢复记录已保留，可在恢复菜单中重新启用。\n"
   else
-    printf "\n关闭索引失败，没有写入恢复记录。\n"
+    printf "\n已关闭索引。以后可通过「恢复所有 TTYTools 修改」重新启用。\n"
+    mdutil -s "$volume" 2>&1
   fi
   ttytools_opt_pause
 }
 
 ttytools_opt_restore_spotlight() {
-  ttytools_opt_require_macos || return
+  [ -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ] || return 0
 
-  if [ ! -s "$TTYTOOLS_OPT_STATE_FILE" ]; then
-    printf "\n没有 TTYTools 记录的 Spotlight 修改需要恢复。\n"
-    ttytools_opt_pause
-    return
-  fi
-
-  printf "\n将恢复 TTYTools 曾经关闭索引的外置磁盘。\n"
-  printf "未挂载的磁盘会保留在恢复清单中，等重新连接后再恢复。\n"
-  local answer
-  read -r -p "确认恢复 Spotlight 索引？[y/N] " answer
-  case "$answer" in
-    y|Y|yes|YES) ;;
-    *) printf "\n已取消。\n"; ttytools_opt_pause; return ;;
-  esac
-
-  sudo -v || {
-    printf "\n未获得管理员权限，没有修改。\n"
-    ttytools_opt_pause
-    return
-  }
-
-  local temp_file="${TTYTOOLS_OPT_STATE_FILE}.tmp.$$"
-  : > "$temp_file" || {
-    printf "\n无法创建临时恢复清单。\n"
-    ttytools_opt_pause
-    return
-  }
-
+  local temp_file="$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE.tmp.$$"
+  : > "$temp_file" || return 1
   local volume
+  local failed=0
+
   while IFS= read -r volume; do
     [ -n "$volume" ] || continue
     if [ ! -d "$volume" ]; then
       printf "%s\n" "$volume" >> "$temp_file"
       printf "未挂载，保留待恢复：%s\n" "$volume"
     elif sudo mdutil -i on "$volume"; then
-      printf "已恢复索引：%s\n" "$volume"
+      printf "已恢复 Spotlight：%s\n" "$volume"
     else
       printf "恢复失败，保留待重试：%s\n" "$volume"
       printf "%s\n" "$volume" >> "$temp_file"
+      failed=1
     fi
-  done < "$TTYTOOLS_OPT_STATE_FILE"
+  done < "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"
 
   if [ -s "$temp_file" ]; then
-    mv "$temp_file" "$TTYTOOLS_OPT_STATE_FILE"
-    printf "\n仍有磁盘未恢复，清单已保留。\n"
+    mv "$temp_file" "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"
   else
-    rm -f "$temp_file" "$TTYTOOLS_OPT_STATE_FILE"
-    printf "\n所有 TTYTools 修改均已恢复。\n"
+    rm -f "$temp_file" "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"
+  fi
+  return "$failed"
+}
+
+ttytools_opt_agent_recorded() {
+  local label="$1"
+  local plist="$2"
+  [ -f "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] || return 1
+  awk -F '\t' -v l="$label" -v p="$plist" '$1 == l && $2 == p { found=1 } END { exit !found }' "$TTYTOOLS_OPT_AGENT_STATE_FILE"
+}
+
+ttytools_opt_agent_disabled() {
+  local domain="$1"
+  local label="$2"
+  launchctl print-disabled "$domain" 2>/dev/null \
+    | grep -Fq "\"$label\" => disabled"
+}
+
+ttytools_opt_scan_agents() {
+  TTYTOOLS_OPT_AGENT_LABELS=()
+  TTYTOOLS_OPT_AGENT_PATHS=()
+  TTYTOOLS_OPT_AGENT_LOADED=()
+  TTYTOOLS_OPT_AGENT_COUNT=0
+
+  local uid
+  local domain
+  local dir
+  local plist
+  local label
+
+  uid="$(id -u)"
+  domain="gui/$uid"
+
+  for dir in "$HOME/Library/LaunchAgents" "/Library/LaunchAgents"; do
+    [ -d "$dir" ] || continue
+    for plist in "$dir"/*.plist; do
+      [ -f "$plist" ] || continue
+      label="$(/usr/libexec/PlistBuddy -c 'Print :Label' "$plist" 2>/dev/null || true)"
+      [ -n "$label" ] || continue
+
+      # Never offer Apple's own agents or entries already managed by TTYTools.
+      case "$label" in
+        com.apple.*|apple.*) continue ;;
+      esac
+      ttytools_opt_agent_recorded "$label" "$plist" && continue
+      ttytools_opt_agent_disabled "$domain" "$label" && continue
+
+      TTYTOOLS_OPT_AGENT_LABELS[$TTYTOOLS_OPT_AGENT_COUNT]="$label"
+      TTYTOOLS_OPT_AGENT_PATHS[$TTYTOOLS_OPT_AGENT_COUNT]="$plist"
+      if launchctl print "$domain/$label" >/dev/null 2>&1; then
+        TTYTOOLS_OPT_AGENT_LOADED[$TTYTOOLS_OPT_AGENT_COUNT]="已加载"
+      else
+        TTYTOOLS_OPT_AGENT_LOADED[$TTYTOOLS_OPT_AGENT_COUNT]="未加载/按需启动"
+      fi
+      TTYTOOLS_OPT_AGENT_COUNT=$((TTYTOOLS_OPT_AGENT_COUNT + 1))
+    done
+  done
+}
+
+ttytools_opt_manage_agents() {
+  ttytools_opt_require_macos || return
+  ttytools_opt_scan_agents
+
+  if [ "$TTYTOOLS_OPT_AGENT_COUNT" -eq 0 ]; then
+    printf "\n没有发现可管理的第三方 LaunchAgent。\n"
+    printf "新版 macOS 的部分后台项目由「登录项与扩展」管理，可用菜单 3 检查。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n发现以下第三方 LaunchAgent（不包含 Apple 系统服务）：\n"
+  local index=0
+  while [ "$index" -lt "$TTYTOOLS_OPT_AGENT_COUNT" ]; do
+    printf "  %s. %s [%s]\n     %s\n" \
+      "$((index + 1))" \
+      "${TTYTOOLS_OPT_AGENT_LABELS[$index]}" \
+      "${TTYTOOLS_OPT_AGENT_LOADED[$index]}" \
+      "${TTYTOOLS_OPT_AGENT_PATHS[$index]}"
+    index=$((index + 1))
+  done
+
+  printf "\n禁用后会阻止该 LaunchAgent 在当前用户 GUI 会话中继续加载，并在登录后持续生效。\n"
+  printf "可能影响对应软件的同步、更新、菜单栏或后台功能。不要禁用你正在使用的 oMLX、Splash、DSH、输入法、网络/安全软件。\n"
+  local choice
+  read -r -p "输入要禁用的编号（0 返回）：" choice
+  case "$choice" in
+    0|"") return ;;
+    *[!0-9]*)
+      printf "\n输入无效。\n"
+      ttytools_opt_pause
+      return
+      ;;
+  esac
+  if [ "$choice" -lt 1 ] || [ "$choice" -gt "$TTYTOOLS_OPT_AGENT_COUNT" ]; then
+    printf "\n编号超出范围。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  local selected=$((choice - 1))
+  local label="${TTYTOOLS_OPT_AGENT_LABELS[$selected]}"
+  local plist="${TTYTOOLS_OPT_AGENT_PATHS[$selected]}"
+  local domain="gui/$(id -u)"
+  printf "\n即将禁用：%s\n文件：%s\n" "$label" "$plist"
+  local answer
+  read -r -p "确认禁用并卸载此后台项？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf "\n已取消。\n"; ttytools_opt_pause; return ;;
+  esac
+
+  ttytools_opt_ensure_state_dir || {
+    ttytools_opt_pause
+    return
+  }
+  if ! printf "%s\t%s\n" "$label" "$plist" >> "$TTYTOOLS_OPT_AGENT_STATE_FILE"; then
+    printf "\n无法保存恢复记录，本次取消。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  if launchctl disable "$domain/$label"; then
+    # disable is persistent; bootout removes an already-loaded instance now.
+    launchctl bootout "$domain" "$plist" >/dev/null 2>&1 || true
+    if launchctl print "$domain/$label" >/dev/null 2>&1; then
+      printf "\n已设置为禁用，但服务仍显示已加载；可能需要注销当前用户或重启后完全停止。\n"
+    else
+      printf "\n已禁用并从当前用户会话卸载：%s\n" "$label"
+    fi
+    printf "恢复记录已保存。\n"
+  else
+    printf "\nlaunchctl 禁用失败，已保留恢复记录以便排查。\n"
   fi
   ttytools_opt_pause
 }
 
-ttytools_opt_show_status() {
-  ttytools_opt_require_macos || return
+ttytools_opt_restore_agents() {
+  [ -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] || return 0
 
-  if [ ! -s "$TTYTOOLS_OPT_STATE_FILE" ]; then
-    printf "\n当前没有由 TTYTools 修改的 Spotlight 磁盘。\n"
-  else
-    printf "\nTTYTools 管理的磁盘状态：\n"
-    local volume
-    while IFS= read -r volume; do
-      [ -n "$volume" ] || continue
-      printf "\n%s\n" "$volume"
-      if [ -d "$volume" ]; then
-        mdutil -s "$volume" 2>&1
+  local temp_file="$TTYTOOLS_OPT_AGENT_STATE_FILE.tmp.$$"
+  : > "$temp_file" || return 1
+  local label
+  local plist
+  local domain="gui/$(id -u)"
+  local failed=0
+
+  while IFS="$(printf '\t')" read -r label plist; do
+    [ -n "$label" ] || continue
+    if ! launchctl enable "$domain/$label"; then
+      printf "恢复启用状态失败：%s\n" "$label"
+      printf "%s\t%s\n" "$label" "$plist" >> "$temp_file"
+      failed=1
+      continue
+    fi
+
+    if [ -f "$plist" ]; then
+      if launchctl print "$domain/$label" >/dev/null 2>&1; then
+        printf "已恢复（原服务已加载）：%s\n" "$label"
+      elif launchctl bootstrap "$domain" "$plist"; then
+        printf "已重新加载：%s\n" "$label"
       else
-        printf "当前未挂载，恢复时会保留此记录。\n"
+        printf "已解除禁用，但重新加载失败，保留重试记录：%s\n" "$label"
+        printf "%s\t%s\n" "$label" "$plist" >> "$temp_file"
+        failed=1
       fi
-    done < "$TTYTOOLS_OPT_STATE_FILE"
+    else
+      printf "已解除禁用；原 plist 已不存在：%s\n" "$label"
+    fi
+  done < "$TTYTOOLS_OPT_AGENT_STATE_FILE"
+
+  if [ -s "$temp_file" ]; then
+    mv "$temp_file" "$TTYTOOLS_OPT_AGENT_STATE_FILE"
+  else
+    rm -f "$temp_file" "$TTYTOOLS_OPT_AGENT_STATE_FILE"
   fi
-  ttytools_opt_pause
+  return "$failed"
 }
 
 ttytools_opt_open_login_items() {
   ttytools_opt_require_macos || return
 
   printf "\n打开「系统设置 → 通用 → 登录项与扩展」。\n"
-  printf "优先检查不需要的第三方更新助手、菜单栏常驻程序和后台同步程序。\n"
-  printf "不要关闭 SSH、网络、GPU/温控相关组件；需要使用的 oMLX、Splash、DSH 也应保留。\n"
-  printf "建议先逐项关闭，观察内存和功能，再决定是否长期禁用。\n\n"
-
+  printf "这里还会显示由新版 macOS 后台任务管理机制注册的项目，它们不一定有独立 LaunchAgent plist。\n"
+  printf "优先检查不需要的第三方更新助手、菜单栏常驻程序和同步程序。\n"
+  printf "保留 SSH、网络、安全软件、GPU/温控组件，以及你正在使用的模型服务。\n\n"
   open "x-apple.systempreferences:com.apple.LoginItems-Settings.extension" 2>/dev/null || open -a "System Settings"
+  ttytools_opt_pause
+}
+
+ttytools_opt_show_status() {
+  printf "\n\033[1;36mTTYTools 精简状态\033[0m\n"
+
+  if [ -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ]; then
+    printf "\n已由 TTYTools 禁用的第三方 LaunchAgent：\n"
+    while IFS="$(printf '\t')" read -r label plist; do
+      [ -n "$label" ] || continue
+      printf "  %s\n    %s\n" "$label" "$plist"
+    done < "$TTYTOOLS_OPT_AGENT_STATE_FILE"
+  else
+    printf "\n没有由 TTYTools 禁用的 LaunchAgent。\n"
+  fi
+
+  if [ -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
+    printf "\n已由 TTYTools 关闭索引的外置磁盘：\n"
+    local volume
+    while IFS= read -r volume; do
+      [ -n "$volume" ] || continue
+      printf "  %s\n" "$volume"
+      if [ -d "$volume" ]; then mdutil -s "$volume" 2>&1; fi
+    done < "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE"
+  else
+    printf "\n没有由 TTYTools 修改的 Spotlight 磁盘。\n"
+  fi
+  ttytools_opt_pause
+}
+
+ttytools_opt_restore_all() {
+  ttytools_opt_require_macos || return
+
+  if [ ! -s "$TTYTOOLS_OPT_AGENT_STATE_FILE" ] && [ ! -s "$TTYTOOLS_OPT_SPOTLIGHT_STATE_FILE" ]; then
+    printf "\n没有需要恢复的 TTYTools 修改。\n"
+    ttytools_opt_pause
+    return
+  fi
+
+  printf "\n将恢复 TTYTools 管理的 LaunchAgent 和 Spotlight 修改。\n"
+  local answer
+  read -r -p "确认恢复？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES) ;;
+    *) printf "\n已取消。\n"; ttytools_opt_pause; return ;;
+  esac
+
+  ttytools_opt_restore_agents
+  local agent_result=$?
+  ttytools_opt_restore_spotlight
+  local spotlight_result=$?
+
+  if [ "$agent_result" -eq 0 ] && [ "$spotlight_result" -eq 0 ]; then
+    printf "\n恢复操作已完成。\n"
+  else
+    printf "\n部分项目恢复失败，失败项目仍保留在状态记录中，可再次尝试。\n"
+  fi
   ttytools_opt_pause
 }
 
@@ -290,26 +476,28 @@ ttytools_optimization_menu() {
       show_header
     fi
     printf "\n\033[1;33mAI 精简模式\033[0m\n"
-    printf "只执行保守、可恢复的优化，不修改 SIP 或系统关键服务。\n\n"
-    printf "  1. 停止指定外置模型磁盘的 Spotlight 索引\n"
-    printf "  2. 查看内存压力和高内存进程\n"
-    printf "  3. 打开登录项设置（手动精简后台自启动）\n"
-    printf "  4. 查看精简状态\n"
-    printf "  5. 恢复 TTYTools 修改\n"
+    printf "仅管理第三方用户后台项和指定外置模型盘；不碰 Apple 核心服务。\n\n"
+    printf "  1. 扫描并禁用第三方后台启动项（可恢复）\n"
+    printf "  2. 关闭指定外置模型磁盘的 Spotlight 索引\n"
+    printf "  3. 打开系统登录项设置（检查新版后台项目）\n"
+    printf "  4. 查看内存压力和高内存进程\n"
+    printf "  5. 查看当前精简状态\n"
+    printf "  6. 恢复所有 TTYTools 修改\n"
     printf "  0. 返回主菜单\n\n"
 
     local choice
-    read -r -p "请选择功能 [0-5]：" choice || return
+    read -r -p "请选择功能 [0-6]：" choice || return
 
     case "$choice" in
-      1) ttytools_opt_apply_spotlight ;;
-      2) ttytools_opt_memory_report ;;
+      1) ttytools_opt_manage_agents ;;
+      2) ttytools_opt_apply_spotlight ;;
       3) ttytools_opt_open_login_items ;;
-      4) ttytools_opt_show_status ;;
-      5) ttytools_opt_restore_spotlight ;;
+      4) ttytools_opt_memory_report ;;
+      5) ttytools_opt_show_status ;;
+      6) ttytools_opt_restore_all ;;
       0) return ;;
       *)
-        printf "\n无效选项，请输入 0-5。\n"
+        printf "\n无效选项，请输入 0-6。\n"
         sleep 1
         ;;
     esac
