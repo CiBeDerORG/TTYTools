@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+#
+# TTYTools - lightweight macOS command-line toolbox
+# First menu entry delegates hardware sampling to macmon.
+#
+
+set -u
+
+APP_NAME="TTYTools"
+APP_VERSION="0.1.0"
+
+init_path() {
+  local dir
+  for dir in /opt/homebrew/bin /usr/local/bin; do
+    case ":$PATH:" in
+      *":$dir:"*) ;;
+      *) PATH="$dir:$PATH" ;;
+    esac
+  done
+  export PATH
+  export TERM="${TERM:-xterm-256color}"
+}
+
+pause() {
+  printf "\n"
+  read -r -p "按回车返回主菜单..." _
+}
+
+show_header() {
+  printf "\033[1;36m"
+  printf "========================================\n"
+  printf "  %s v%s\n" "$APP_NAME" "$APP_VERSION"
+  printf "  macOS 轻量级命令行工具箱\n"
+  printf "========================================\n"
+  printf "\033[0m"
+}
+
+ensure_macmon() {
+  if command -v macmon >/dev/null 2>&1; then
+    return 0
+  fi
+
+  printf "\n未检测到 macmon。\n"
+  printf "该模块使用 macmon 读取 Apple Silicon 的 CPU/GPU、温度、内存和风扇传感器。\n"
+
+  if ! command -v brew >/dev/null 2>&1; then
+    printf "\n请先安装 Homebrew，然后执行：brew install macmon\n"
+    printf "Homebrew：https://brew.sh/\n"
+    return 1
+  fi
+
+  local answer
+  read -r -p "是否现在通过 Homebrew 安装 macmon？[y/N] " answer
+  case "$answer" in
+    y|Y|yes|YES)
+      brew install macmon || {
+        printf "\nmacmon 安装失败，请检查 Homebrew 输出。\n"
+        return 1
+      }
+      hash -r
+      command -v macmon >/dev/null 2>&1 || {
+        printf "\n安装完成，但当前 PATH 中仍未找到 macmon。\n"
+        return 1
+      }
+      ;;
+    *)
+      printf "\n已跳过安装。稍后可手动执行：brew install macmon\n"
+      return 1
+      ;;
+  esac
+
+  return 0
+}
+
+system_monitor() {
+  if [ "$(uname -s)" != "Darwin" ]; then
+    printf "\nTTYTools 当前版本仅支持 macOS。\n"
+    pause
+    return
+  fi
+
+  if [ "$(uname -m)" != "arm64" ]; then
+    printf "\n当前版本的硬件监控模块需要 Apple Silicon（arm64）。\n"
+    printf "Intel Mac 的温度和风扇传感器需要单独适配，暂未实现。\n"
+    pause
+    return
+  fi
+
+  if ! ensure_macmon; then
+    pause
+    return
+  fi
+
+  printf "\n正在启动硬件监控……\n"
+  printf "监控内容：内存、CPU、GPU、CPU/GPU 温度、风扇转速。\n"
+  printf "TTYTools 不需要 sudo；监控界面退出后会返回主菜单。\n\n"
+
+  macmon
+  local result=$?
+
+  if [ "$result" -ne 0 ]; then
+    printf "\nmacmon 已退出（状态码：%s）。\n" "$result"
+  fi
+  pause
+}
+
+main() {
+  init_path
+
+  if [ ! -t 0 ] || [ ! -t 1 ]; then
+    printf "%s 需要在交互式终端中运行。\n" "$APP_NAME" >&2
+    exit 1
+  fi
+
+  while true; do
+    clear 2>/dev/null || true
+    show_header
+    printf "\n"
+    printf "  1. 查看系统状态（内存 / CPU / GPU / 温度 / 风扇）\n"
+    printf "  0. 退出\n"
+    printf "\n"
+    read -r -p "请选择功能 [0-1]：" choice || exit 0
+
+    case "$choice" in
+      1)
+        system_monitor
+        ;;
+      0|q|Q)
+        printf "\n再见。\n"
+        exit 0
+        ;;
+      *)
+        printf "\n无效选项，请输入 1 或 0。\n"
+        sleep 1
+        ;;
+    esac
+  done
+}
+
+main "$@"
