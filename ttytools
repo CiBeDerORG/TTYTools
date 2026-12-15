@@ -6,11 +6,15 @@
 set -u
 
 APP_NAME="TTYTools"
-APP_VERSION="0.6.0"
+APP_VERSION="0.7.0"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 if [ -f "$SCRIPT_DIR/lib/optimization.sh" ]; then
   . "$SCRIPT_DIR/lib/optimization.sh"
+fi
+
+if [ -f "$SCRIPT_DIR/lib/gpu-fan-control.sh" ]; then
+  . "$SCRIPT_DIR/lib/gpu-fan-control.sh"
 fi
 
 init_path() {
@@ -122,9 +126,10 @@ main() {
     printf "\n"
     printf "  1. 查看系统状态（内存 / CPU / GPU / 温度 / 风扇）\n"
     printf "  2. AI 精简模式（可恢复）\n"
+    printf "  5. GPU 温控风扇（20–100°C 动态曲线）\n"
     printf "  0. 退出\n"
     printf "\n"
-    read -r -p "请选择功能 [0-2]：" choice || exit 0
+    read -r -p "请选择功能 [0-5]：" choice || exit 0
 
     case "$choice" in
       1)
@@ -138,12 +143,20 @@ main() {
           pause
         fi
         ;;
+      5)
+        if command -v ttytools_gpu_fan_menu >/dev/null 2>&1; then
+          ttytools_gpu_fan_menu
+        else
+          printf "\nGPU 温控风扇模块文件缺失：$SCRIPT_DIR/lib/gpu-fan-control.sh\n"
+          pause
+        fi
+        ;;
       0|q|Q)
         printf "\n再见。\n"
         exit 0
         ;;
       *)
-        printf "\n无效选项，请输入 1、2 或 0。\n"
+        printf "\n无效选项，请输入 1、2、5 或 0。\n"
         sleep 1
         ;;
     esac
