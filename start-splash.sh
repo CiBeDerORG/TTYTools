@@ -259,7 +259,7 @@ get_saved_key() {
     fi
 
     KEYCHAIN_READABLE=0
-    KEYCHAIN_READ_ERROR="\${result:-security exited with status $status}"
+    KEYCHAIN_READ_ERROR="${result:-security exited with status $status}"
     return 1
   fi
 }
@@ -273,7 +273,7 @@ save_key() {
     return 0
   else
     status=$?
-    KEYCHAIN_WRITE_ERROR="\${result:-security exited with status $status}"
+    KEYCHAIN_WRITE_ERROR="${result:-security exited with status $status}"
     return 1
   fi
 }
@@ -289,7 +289,7 @@ show_keychain_unlock_help() {
 }
 
 show_keychain_save_warning() {
-  echo "警告：API Key 未能保存到 macOS 钥匙串：\${KEYCHAIN_WRITE_ERROR:-未知错误}"
+  echo "警告：API Key 未能保存到 macOS 钥匙串：${KEYCHAIN_WRITE_ERROR:-未知错误}"
   echo "当前启动仍会使用本次输入的 API Key，但下次运行可能需要重新输入。"
   echo "如需持久保存，请解锁登录钥匙串后重新运行脚本并保存密钥。"
 }
