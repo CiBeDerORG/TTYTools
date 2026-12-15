@@ -738,6 +738,7 @@ ttytools_opt_disable_facetime() {
   local uid
   local domain
   local disabled_state
+  local was_disabled
   uid="$(id -u)"
   domain="gui/$uid"
 
@@ -783,8 +784,15 @@ ttytools_opt_disable_facetime() {
     return
   }
 
-  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$$"
-  (umask 077; printf "%s\t%s\t%s\n" "$domain" "$TTYTOOLS_OPT_FACETIME_LABEL" "$disabled_state" > "$temp_file") || {
+  # Convert helper exit status (0=disabled, 1=enabled) to a stored Boolean.
+  if [ "$disabled_state" -eq 0 ]; then
+    was_disabled=1
+  else
+    was_disabled=0
+  fi
+
+  local temp_file="$TTYTOOLS_OPT_FACETIME_STATE_FILE.tmp.$"
+  (umask 077; printf "%s\t%s\t%s\n" "$domain" "$TTYTOOLS_OPT_FACETIME_LABEL" "$was_disabled" > "$temp_file") || {
     printf "\n无法保存 FaceTime 原始服务状态，本次停止。\n"
     rm -f "$temp_file"
     ttytools_opt_pause
@@ -801,7 +809,7 @@ ttytools_opt_disable_facetime() {
   sleep 1
   pkill -TERM -u "$uid" -x FaceTime >/dev/null 2>&1 || true
 
-  if [ "$disabled_state" -ne 0 ]; then
+  if [ "$was_disabled" -eq 0 ]; then
     if ! launchctl disable "$domain/$TTYTOOLS_OPT_FACETIME_LABEL"; then
       printf "\nlaunchctl 禁用 AVConference 服务失败。恢复记录已保留，请检查权限或系统版本。\n"
       ttytools_opt_pause
