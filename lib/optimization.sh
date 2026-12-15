@@ -443,7 +443,7 @@ ttytools_opt_disable_siri() {
     return
   }
 
-  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$"
+  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$$"
   (umask 077; : > "$temp_file") || {
     printf "\n无法创建 Siri 设置备份。\n"
     ttytools_opt_pause
@@ -507,7 +507,7 @@ ttytools_opt_disable_siri() {
 ttytools_opt_restore_siri() {
   [ -s "$TTYTOOLS_OPT_SIRI_STATE_FILE" ] || return 0
 
-  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$"
+  local temp_file="$TTYTOOLS_OPT_SIRI_STATE_FILE.tmp.$$"
   (umask 077; : > "$temp_file") || return 1
   local domain
   local key
