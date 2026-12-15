@@ -23,6 +23,21 @@ cd TTYTools
 ./ttytools
 ```
 
+## Splash launcher
+
+The launcher starts Splash in the background by default, so closing the terminal or SSH session does not stop the model server.
+
+```bash
+./start-splash.sh                         # interactive setup, then start in background
+./start-splash.sh --foreground            # keep the terminal attached and show live logs
+./start-splash.sh --logs                  # follow the latest background log (default port 8000)
+./start-splash.sh --logs --port 8001       # follow logs for another port
+./start-splash.sh --status --port 8000    # inspect startup/readiness
+./start-splash.sh --stop --port 8000      # stop the background server
+```
+
+Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `--foreground` when you want the original interactive, live-log behavior.
+
 ## Menu
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
