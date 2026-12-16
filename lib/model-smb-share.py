@@ -331,6 +331,16 @@ def create_or_update_share(repository: Path, share_name: str, read_only: bool) -
     })
     save_config(config)
     print("SMB 共享已创建/更新。")
+    try:
+        username = current_user()
+        auth_enabled, auth_detail = smb_hash_status(username)
+        if auth_enabled is not True:
+            print("注意：当前 Mac 用户的 SMB-NT 认证尚未确认启用。")
+            print("请先在 SMB 菜单执行「6. 初始化 / 检查 Mac 用户 SMB 认证」，再从 Windows 登录。")
+            if auth_detail:
+                print(auth_detail)
+    except ValueError as exc:
+        print("无法检查 SMB 用户认证：" + str(exc))
     return True
 
 
