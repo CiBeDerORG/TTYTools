@@ -4,6 +4,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "lib" / "model-publish.py"
 SPEC = importlib.util.spec_from_file_location("model_publish", MODULE_PATH)
@@ -12,6 +13,52 @@ SPEC.loader.exec_module(model_publish)
 
 
 class ModelPublishTests(unittest.TestCase):
+    def test_repository_default_path_is_the_external_model_disk_location(self):
+        self.assertEqual(
+            model_publish.DEFAULT_REPOSITORY_PATH,
+            Path("/Volumes/爱国者1T/模型"),
+        )
+
+    def test_ask_path_selects_and_persists_default_repository(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            default_path = Path(temporary) / "模型"
+            default_path.mkdir()
+            config_path = Path(temporary) / "model-repository.path"
+            with patch.object(model_publish, "DEFAULT_REPOSITORY_PATH", default_path):
+                with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
+                    with patch("builtins.input", side_effect=["1"]):
+                        selected = model_publish.ask_path()
+            self.assertEqual(selected, default_path.resolve())
+            self.assertEqual(
+                config_path.read_text(encoding="utf-8").strip(),
+                str(default_path.resolve()),
+            )
+
+    def test_ask_path_custom_option_preserves_custom_directory(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            custom_path = Path(temporary) / "MyModels"
+            custom_path.mkdir()
+            config_path = Path(temporary) / "model-repository.path"
+            with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
+                with patch("builtins.input", side_effect=["2", str(custom_path), "y"]):
+                    selected = model_publish.ask_path()
+            self.assertEqual(selected, custom_path.resolve())
+            self.assertEqual(
+                config_path.read_text(encoding="utf-8").strip(),
+                str(custom_path.resolve()),
+            )
+
+    def test_ask_path_does_not_save_missing_default_repository(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config_path = Path(temporary) / "model-repository.path"
+            missing_default = Path(temporary) / "external-drive-not-mounted" / "模型"
+            with patch.object(model_publish, "DEFAULT_REPOSITORY_PATH", missing_default):
+                with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
+                    with patch("builtins.input", side_effect=["1"]):
+                        selected = model_publish.ask_path()
+            self.assertIsNone(selected)
+            self.assertFalse(config_path.exists())
+
     def test_gguf_identity_keeps_quantization_and_removes_split_suffix(self):
         name, quant = model_publish.gguf_identity(
             "Qwen4-35B-A3B-GGUF-UD-Q8_K_XL-00001-of-00002.gguf"

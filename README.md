@@ -57,7 +57,19 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 Menu 3 uses one top-level repository folder per model. Configure an external repository in the menu; each folder may contain one or more GGUF quantizations or an MLX checkpoint. Publishing first searches Splash's model directory (including resolved GGUF targets) by model identity. If a match exists, choose the installed target; otherwise TTYTools copies the complete repository folder into `SPLASH_DATA_DIR/models/TTYTools/` (or `~/Library/Application Support/Splash/models/TTYTools/` by default), verifies the copy, and starts the selected local target through `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes are both available.
 
+When setting the repository, option **1** selects the built-in external-disk path `/Volumes/爱国者1T/模型`; option **2** lets you enter a custom existing folder. The default is saved only when the external disk and directory are mounted and accessible.
+
 Uninstall is deliberately limited to the `models/TTYTools/` directory created by this feature. It never removes Splash-managed `.resolved` caches, downloaded Hub snapshots, or the external repository source. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
+
+### Headless SMB sharing
+
+The model repository submenu includes **5. SMB network sharing**. It uses macOS built-in `sharing`, `launchctl`, `pwpolicy`, `dscl`, and `smbutil`; no Samba package, desktop session, or GUI is required for creating/removing the share point and managing the `smbd` launchd service. The share is limited to the configured model repository, guest access is disabled, and read-only is the default. Read/write mode is available but remains subject to the mounted volume's filesystem ownership and ACLs.
+
+The SMB share definition is stored in `~/.config/ttytools/model-smb-share.json` with mode `0600`; it contains no password. Disabling the feature removes only the share point whose record name and path both match the TTYTools configuration. It deliberately leaves the global SMB daemon enabled so other macOS shares are not disrupted. The configured external volume must be mounted before enabling the share.
+
+For headless account setup, menu item **6. Initialize / check Mac SMB authentication** offers an explicit opt-in flow: it enables the legacy `SMB-NT` password-hash type through `pwpolicy`, then invokes `dscl` without a password argument so macOS prompts directly in the terminal. The user must re-enter the existing Mac account password as the password to apply; the secret is never passed in argv or saved by TTYTools. This legacy hash setup is not documented as a supported Apple automation API and must be validated on the target macOS release. Apple warns that Windows file-sharing passwords may be stored less securely; use this only on a trusted LAN. If the local macOS release rejects the legacy command, TTYTools reports the failure rather than attempting undocumented database edits.
+
+After setup, use menu item **7. Test local SMB login** to validate the current account against the local SMB server. Windows connects using `\\<Mac-LAN-IP>\\<share-name>` and the Mac account credentials. TTYTools never opens firewall ports or configures router port forwarding.
 
 ## GPU fan control
 
