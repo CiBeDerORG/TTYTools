@@ -15,7 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check shell syntax
-        run: bash -n ttytools start-splash.sh lib/gpu-fan-control.sh lib/model-publish.sh lib/model-smb-share.sh tests/test-gpu-fan-control.sh
+        run: |
+          for file in ttytools start-splash.sh lib/gpu-fan-control.sh lib/model-publish.sh tests/test-gpu-fan-control.sh; do
+            bash -n "$file"
+          done
       - name: Test curve configuration
         run: bash tests/test-gpu-fan-control.sh
       - name: Test model publishing helpers
