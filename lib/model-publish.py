@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import plistlib
 import re
 import shutil
+import shlex
 import subprocess
 import sys
 import time
@@ -176,11 +178,33 @@ def _target_label(model_name: str, variant: str | None, path: Path) -> str:
 def model_directories(repository: Path) -> list[Path]:
     if not repository.is_dir():
         return []
+    # Materialize the iterator here so permission errors are raised at the
+    # repository boundary and can be reported without an uncaught traceback.
+    entries = list(repository.iterdir())
     return sorted(
-        (entry for entry in repository.iterdir()
+        (entry for entry in entries
          if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")),
         key=lambda path: path.name.casefold(),
     )
+
+
+def report_repository_access_error(repository: Path, error: OSError) -> None:
+    print(f"无法读取模型仓库：{repository}")
+    if isinstance(error, PermissionError) or error.errno in (errno.EPERM, errno.EACCES):
+        print(f"系统错误：{error}")
+        print("这通常是 macOS 没有授予当前终端应用访问外置磁盘的权限，"
+              "也可能是目录 ACL / 文件权限限制。")
+        print("请检查：系统设置 → 隐私与安全性 → 文件与文件夹 → "
+              "当前终端应用 → 可移动宗卷。")
+        print("如果没有该权限开关，可将当前终端应用加入「完全磁盘访问权限」。")
+        print("修改权限后，完全退出并重新打开 Terminal / iTerm / VS Code，再运行 TTYTools。")
+        print("可在同一个终端验证：")
+        print(f"  ls -ldeO@ {shlex.quote(str(repository))}")
+        print("如果 ls 也提示 Operation not permitted，优先处理 macOS 隐私授权；"
+              "如果 ls 能正常列出内容，再检查目录 ACL 和所有者权限。")
+        print("TTYTools 不会自动 sudo 或递归 chmod 外置模型盘，避免擅自修改模型文件权限。")
+    else:
+        print(f"系统错误：{error}")
 
 
 def repository_path() -> Path | None:
@@ -398,13 +422,21 @@ def ask_path() -> Path | None:
 
 
 def show_repo_models(repository: Path) -> list[Path]:
-    folders = model_directories(repository)
+    try:
+        folders = model_directories(repository)
+    except OSError as exc:
+        report_repository_access_error(repository, exc)
+        return []
     if not folders:
         print("仓库为空，或没有可访问的模型文件夹。")
         return folders
     print(f"模型仓库：{repository}")
     for index, folder in enumerate(folders, 1):
-        targets = scan_targets(folder)
+        try:
+            targets = scan_targets(folder)
+        except OSError as exc:
+            report_repository_access_error(folder, exc)
+            continue
         state = f"{len(targets)} 个可发布模型项" if targets else "未识别到 GGUF/MLX 模型文件"
         print(f"  {index:2d}. {folder.name}  [{state}]")
     return folders
@@ -746,18 +778,27 @@ def model_repository_menu() -> None:
             if not repository or not repository.is_dir():
                 print("请先设置有效的模型仓库。")
                 continue
-            folders = model_directories(repository)
+            try:
+                folders = model_directories(repository)
+            except OSError as exc:
+                report_repository_access_error(repository, exc)
+                continue
             if not folders:
                 print("仓库中没有模型文件夹。")
                 continue
             for folder in folders:
-                issues = check_model_folder(folder)
+                try:
+                    issues = check_model_folder(folder)
+                    target_count = len(scan_targets(folder))
+                except OSError as exc:
+                    report_repository_access_error(folder, exc)
+                    continue
                 if issues:
                     print(f"\n[异常] {folder.name}")
                     for issue in issues:
                         print("  - " + issue)
                 else:
-                    print(f"[正常] {folder.name} · {len(scan_targets(folder))} 个模型项")
+                    print(f"[正常] {folder.name} · {target_count} 个模型项")
         else:
             print("无效选项。")
 
