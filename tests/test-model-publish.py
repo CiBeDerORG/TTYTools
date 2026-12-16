@@ -145,6 +145,35 @@ class ModelPublishTests(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "外置磁盘"):
                 model_publish.find_external_volume("爱国者1T")
 
+    def test_show_repo_models_reports_permission_error_without_traceback(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import errno
+
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            denied = PermissionError(errno.EPERM, "Operation not permitted", str(repository))
+            output = StringIO()
+            with patch.object(Path, "iterdir", side_effect=denied):
+                with redirect_stdout(output):
+                    folders = model_publish.show_repo_models(repository)
+            self.assertEqual(folders, [])
+            message = output.getvalue()
+            self.assertIn("macOS", message)
+            self.assertIn("可移动宗卷", message)
+            self.assertIn("完全磁盘访问权限", message)
+            self.assertIn("chmod", message)
+
+    def test_model_directories_propagates_permission_error_for_menu_handler(self):
+        import errno
+
+        with tempfile.TemporaryDirectory() as temporary:
+            repository = Path(temporary)
+            denied = PermissionError(errno.EPERM, "Operation not permitted", str(repository))
+            with patch.object(Path, "iterdir", side_effect=denied):
+                with self.assertRaises(PermissionError):
+                    model_publish.model_directories(repository)
+
     def test_gguf_identity_keeps_quantization_and_removes_split_suffix(self):
         name, quant = model_publish.gguf_identity(
             "Qwen4-35B-A3B-GGUF-UD-Q8_K_XL-00001-of-00002.gguf"
