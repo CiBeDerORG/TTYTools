@@ -15,6 +15,7 @@ from typing import Any
 
 CONFIG_DIR = Path.home() / ".config" / "ttytools"
 REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
+DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/模型")
 APP_SUPPORT = Path.home() / "Library" / "Application Support" / "Splash"
 PRUNE_DIRS = {
     ".git", ".cache", ".locks", "blobs", "refs", "datasets",
@@ -196,8 +197,30 @@ def save_repository_path(path: Path) -> None:
 
 
 def ask_path() -> Path | None:
+    print("\\n========== 设置模型仓库 ==========")
+    print(f"  1. 默认值：{DEFAULT_REPOSITORY_PATH}")
+    print("  2. 自定义路径")
+    print("  0. 返回")
+    choice = input("请选择 [1/2/0]：").strip()
+
+    if choice == "0" or not choice:
+        return None
+    if choice == "1":
+        path = DEFAULT_REPOSITORY_PATH
+        if not path.is_dir():
+            print(f"默认模型仓库不可访问：{path}")
+            print("请确认「爱国者1T」外置硬盘已挂载，且「模型」目录存在。")
+            return None
+        path = path.resolve()
+        save_repository_path(path)
+        print(f"模型仓库已设置为默认位置：{path}")
+        return path
+    if choice != "2":
+        print("无效选项，请输入 1、2 或 0。")
+        return None
+
     while True:
-        raw = input("输入外置模型仓库文件夹路径（回车取消）：").strip()
+        raw = input("输入自定义模型仓库文件夹路径（回车取消）：").strip()
         if not raw:
             return None
         path = Path(os.path.expandvars(os.path.expanduser(raw))).resolve()
