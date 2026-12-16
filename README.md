@@ -7,7 +7,8 @@ A lightweight macOS command-line toolbox.
 - macOS 14 or later
 - Apple Silicon (arm64) for the hardware monitor
 - [Homebrew](https://brew.sh/)
-- [macmon](https://github.com/vladkens/macmon) for hardware metrics
+- [macmon](https://github.com/vladkens/macmon) for the system monitor
+- Xcode Command Line Tools for compiling the optional GPU fan controller
 
 Install the monitor dependency:
 
@@ -46,7 +47,18 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
 2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
+5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
 0. **Exit**
+
+## GPU fan control
+
+Menu 5 builds a local AppleSMC controller on the Mac and installs an opt-in LaunchDaemon. The normal fan curve is driven only by detected GPU temperature sensors (Tg**), with editable speed percentages at 20, 30, 40, 50, 60, 70, 80, 90 and 100°C. Percentages are mapped from a 1000-RPM baseline to the hardware-detected maximum RPM.
+
+The default curve is 0, 0, 10, 20, 35, 50, 70, 85 and 100 percent. The curve must be non-decreasing as temperature rises. It uses temperature smoothing, hysteresis, a short step-up delay and RPM ramp limiting to reduce oscillation and sudden fan noise.
+
+A separate safety sensor set samples the available CPU, GPU and memory sensor families. If any selected safety sensor reaches 95°C, the controller requests maximum fan speed regardless of the GPU curve. If either the complete GPU control set or the safety set becomes unreadable for three consecutive polls, the controller releases fan control back to the SMC. The controller also returns the fan to macOS automatic control when stopped or paused.
+
+The service runs independently of the terminal and is enabled at boot only after the user explicitly starts it. SMC writes require administrator privileges. Before starting, TTYTools checks for common competing fan-control apps and launchd helpers; do not run multiple SMC fan controllers at once. The feature currently targets Apple Silicon Macs; it does not modify GPU drivers, kernel extensions or thermal-management configuration.
 
 ## AI Lite Mode
 
@@ -63,10 +75,10 @@ This is a conservative, reversible system-trimming tool, not a bulk debloater.
 
 Do not disable agents for software you rely on, including model runtimes, SSH/network tools, security software, input methods, backup/sync tools, or hardware utilities. Disabling a third-party agent may stop its updater, sync, menu-bar app, or background functionality.
 
-TTYTools deliberately does not modify Apple system LaunchDaemons, Siri system daemons, third-party MDM profiles, SIP, FileVault, SSH, networking, GPU drivers, thermal/fan management, or model services. The only Apple launch service it disables is the per-user AVConference LaunchAgent when the user explicitly chooses full FaceTime disable; its prior launchd enabled/disabled state is recorded and restored. The only configuration profile it creates is its own removable AirDrop restriction profile. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
+TTYTools does not modify Apple system LaunchDaemons, Siri system daemons, third-party MDM profiles, SIP, FileVault, SSH, networking, GPU drivers, kernel extensions or thermal-management configuration. Fan SMC control is performed only through the explicitly enabled menu 5 feature; pausing, stopping, or losing readable thermal sensors returns control to macOS. The only Apple launch service the AI Lite Mode disables is the per-user AVConference LaunchAgent when the user explicitly chooses full FaceTime disable; its prior launchd enabled/disabled state is recorded and restored. The only configuration profile it creates is its own removable AirDrop restriction profile. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
 
 ## Design principles
 
-- CLI-first; no always-running TTYTools daemon.
+- CLI-first; no always-running TTYTools application daemon. The optional fan controller runs as a LaunchDaemon only after explicit activation.
 - No Docker, Node.js, Python runtime, or database is required.
 - Changes are opt-in, recorded before application, and have an explicit restore path.
