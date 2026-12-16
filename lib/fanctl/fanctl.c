@@ -1696,9 +1696,9 @@ static int cmd_trywrite(const char *keyname, double val) {
     printf("readback      %.2f immediately, %.2f after 2s\n", after1, after2);
     printf("verdict       %s\n",
            rc != 0                ? "the SMC refused the write" :
-           fabs(after1 - val) >= 5 ? "SMC reported success but the value never changed" :
-           fabs(after2 - val) >= 5 ? "took, then something reset it within 2s"
-                                   : "value took and held");
+           fabs(after2 - val) < 5  ? "value took and held (possibly after an asynchronous delay)" :
+           fabs(after1 - val) < 5  ? "value took, then something reset it within 2s" :
+                                    "SMC reported success but readback did not reach the requested value within 2s");
     smc_close();
     return 0;
 }
