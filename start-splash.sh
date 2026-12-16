@@ -361,7 +361,7 @@ if [[ "$MEMORY_GB" -eq 24 ]]; then
 fi
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
-python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" <<'PY'
+python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
 import json
 import os
 import plistlib
@@ -389,7 +389,7 @@ def prompt_input(prompt=""):
     return line.rstrip("\r\n")
 
 
-last_model, last_model_dir, auto_text, output_path, image_mode, projector_path = sys.argv[1:7]
+last_model, last_model_dir, auto_text, output_path, image_mode, projector_path, cli_model_dir = sys.argv[1:8]
 auto = auto_text == "1"
 
 
@@ -896,6 +896,16 @@ def hf_search():
 
 
 def main():
+    if cli_model_dir:
+        selected_path = os.path.abspath(os.path.expanduser(cli_model_dir))
+        if not os.path.exists(selected_path):
+            raise ValueError("指定的本地模型路径不存在：" + selected_path)
+        selected_model = local_id(selected_path)
+        print("已指定本地模型：" + selected_path)
+        print("API 模型名称：" + selected_model)
+        save(selected_model, selected_path)
+        return
+
     if auto:
         if not last_model:
             print("自动模式没有上次保存的模型。请先不带 -y 运行一次并选择模型。", file=sys.stderr)
