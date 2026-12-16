@@ -12,6 +12,7 @@ TTYTOOLS_FAN_CURVE_FILE="${TTYTOOLS_FAN_STATE_DIR}/curve.tsv"
 TTYTOOLS_FAN_TEMPS=(20 30 40 50 60 70 80 90 100)
 TTYTOOLS_FAN_DEFAULT_PCTS=(0 0 10 20 35 50 70 85 100)
 TTYTOOLS_FAN_PCTS=()
+TTYTOOLS_FAN_RPM_OVERRIDES=()
 
 ttytools_fan_require_macos() {
   if [ "$(uname -s)" != "Darwin" ]; then
@@ -32,10 +33,15 @@ ttytools_fan_pause_screen() {
 
 ttytools_fan_load_curve() {
   TTYTOOLS_FAN_PCTS=("${TTYTOOLS_FAN_DEFAULT_PCTS[@]}")
+  TTYTOOLS_FAN_RPM_OVERRIDES=()
+  local i
+  for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
+    TTYTOOLS_FAN_RPM_OVERRIDES[$i]=""
+  done
   [ -f "$TTYTOOLS_FAN_CURVE_FILE" ] || return 0
 
-  local temp pct index
-  while IFS='=' read -r temp pct; do
+  local temp value index
+  while IFS='=' read -r temp value; do
     case "$temp" in
       20) index=0 ;;
       30) index=1 ;;
@@ -48,25 +54,45 @@ ttytools_fan_load_curve() {
       100) index=8 ;;
       *) continue ;;
     esac
-    if [[ "$pct" =~ ^[0-9]{1,3}$ ]] && [ "$pct" -le 100 ]; then
-      TTYTOOLS_FAN_PCTS[$index]="$pct"
+
+    # New files store explicit units. Legacy unit-less values remain percentages.
+    if [[ "$value" =~ ^([0-9]{1,5})rpm$ ]]; then
+      TTYTOOLS_FAN_RPM_OVERRIDES[$index]="${BASH_REMATCH[1]}"
+    elif [[ "$value" =~ ^([0-9]{1,3})%$ ]]; then
+      TTYTOOLS_FAN_PCTS[$index]="${BASH_REMATCH[1]}"
+    elif [[ "$value" =~ ^[0-9]{1,3}$ ]] && [ "$value" -le 100 ]; then
+      TTYTOOLS_FAN_PCTS[$index]="$value"
     fi
   done < "$TTYTOOLS_FAN_CURVE_FILE"
 }
 
 ttytools_fan_validate_curve() {
-  local i pct previous=-1
+  local max_rpm="${1:-6200}"
+  if ! [[ "$max_rpm" =~ ^[0-9]+$ ]] || [ "$max_rpm" -le 1000 ]; then
+    printf "硬件最大转速无效，无法校验温控曲线。\n"
+    return 1
+  fi
+
+  local i pct rpm previous=-1 override
   for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
     pct="${TTYTOOLS_FAN_PCTS[$i]}"
-    if ! [[ "$pct" =~ ^[0-9]{1,3}$ ]] || [ "$pct" -gt 100 ]; then
-      printf "温度 %s°C 的转速必须是 0–100 的整数。\n" "${TTYTOOLS_FAN_TEMPS[$i]}"
+    override="${TTYTOOLS_FAN_RPM_OVERRIDES[$i]:-}"
+    if [ -n "$override" ]; then
+      if ! [[ "$override" =~ ^[0-9]{1,5}$ ]] || [ "$override" -lt 1000 ] || [ "$override" -gt "$max_rpm" ]; then
+        printf "温度 %s°C 的目标转速必须在 1000–%s RPM 之间。\n" "${TTYTOOLS_FAN_TEMPS[$i]}" "$max_rpm"
+        return 1
+      fi
+    elif ! [[ "$pct" =~ ^[0-9]{1,3}$ ]] || [ "$pct" -gt 100 ]; then
+      printf "温度 %s°C 的转速百分比必须是 0–100 的整数。\n" "${TTYTOOLS_FAN_TEMPS[$i]}"
       return 1
     fi
-    if [ "$pct" -lt "$previous" ]; then
+
+    rpm="$(ttytools_fan_curve_value_to_rpm "$i" "$max_rpm")"
+    if [ "$rpm" -lt "$previous" ]; then
       printf "曲线不能随温度升高而降低：请检查 %s°C 档位。\n" "${TTYTOOLS_FAN_TEMPS[$i]}"
       return 1
     fi
-    previous="$pct"
+    previous="$rpm"
   done
   return 0
 }
@@ -74,9 +100,14 @@ ttytools_fan_validate_curve() {
 ttytools_fan_save_curve() {
   mkdir -p "$TTYTOOLS_FAN_STATE_DIR" || return 1
   : > "$TTYTOOLS_FAN_CURVE_FILE" || return 1
-  local i
+  local i value
   for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
-    printf "%s=%s\n" "${TTYTOOLS_FAN_TEMPS[$i]}" "${TTYTOOLS_FAN_PCTS[$i]}" >> "$TTYTOOLS_FAN_CURVE_FILE"
+    if [ -n "${TTYTOOLS_FAN_RPM_OVERRIDES[$i]:-}" ]; then
+      value="${TTYTOOLS_FAN_RPM_OVERRIDES[$i]}rpm"
+    else
+      value="${TTYTOOLS_FAN_PCTS[$i]}%"
+    fi
+    printf "%s=%s\n" "${TTYTOOLS_FAN_TEMPS[$i]}" "$value" >> "$TTYTOOLS_FAN_CURVE_FILE"
   done
 }
 
@@ -84,6 +115,42 @@ ttytools_fan_percent_to_rpm() {
   local pct="$1"
   local max_rpm="$2"
   awk -v low=1000 -v high="$max_rpm" -v p="$pct" 'BEGIN { printf "%.0f", low + (high - low) * p / 100 }'
+}
+
+ttytools_fan_rpm_to_percent() {
+  local rpm="$1"
+  local max_rpm="$2"
+  awk -v low=1000 -v high="$max_rpm" -v r="$rpm" 'BEGIN {
+    p = (r - low) * 100 / (high - low)
+    if (p < 0) p = 0
+    if (p > 100) p = 100
+    printf "%.0f", p
+  }'
+}
+
+ttytools_fan_curve_value_to_rpm() {
+  local index="$1"
+  local max_rpm="$2"
+  local override="${TTYTOOLS_FAN_RPM_OVERRIDES[$index]:-}"
+  if [ -n "$override" ]; then
+    printf "%s\n" "$override"
+  else
+    ttytools_fan_percent_to_rpm "${TTYTOOLS_FAN_PCTS[$index]}" "$max_rpm"
+  fi
+}
+
+ttytools_fan_curve_value_for_unit() {
+  local index="$1"
+  local unit="$2"
+  local max_rpm="$3"
+  local override="${TTYTOOLS_FAN_RPM_OVERRIDES[$index]:-}"
+  if [ "$unit" = "rpm" ]; then
+    ttytools_fan_curve_value_to_rpm "$index" "$max_rpm"
+  elif [ -n "$override" ]; then
+    ttytools_fan_rpm_to_percent "$override" "$max_rpm"
+  else
+    printf "%s\n" "${TTYTOOLS_FAN_PCTS[$index]}"
+  fi
 }
 
 ttytools_fan_read_hw_max() {
@@ -110,12 +177,11 @@ ttytools_fan_read_hw_max() {
 
 ttytools_fan_generate_config() {
   local max_rpm="$1"
-  ttytools_fan_validate_curve || return 1
+  ttytools_fan_validate_curve "$max_rpm" || return 1
 
-  local curve="" i pct rpm threshold tmp
+  local curve="" i rpm threshold tmp
   for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
-    pct="${TTYTOOLS_FAN_PCTS[$i]}"
-    rpm="$(ttytools_fan_percent_to_rpm "$pct" "$max_rpm")"
+    rpm="$(ttytools_fan_curve_value_to_rpm "$i" "$max_rpm")"
     threshold=0
     [ "$i" -eq 0 ] || threshold="${TTYTOOLS_FAN_TEMPS[$i]}"
     if [ -n "$curve" ]; then curve+=", "; fi
@@ -298,26 +364,111 @@ ttytools_fan_start() {
   sudo "$TTYTOOLS_FAN_BIN" -c "$TTYTOOLS_FAN_CONF" status
 }
 
+ttytools_fan_refresh_status_panel() {
+  local max_rpm="$1"
+  local unit_label="$2"
+  local status have_temp temp rpm
+
+  status="$(sudo "$TTYTOOLS_FAN_BIN" -j -c "$TTYTOOLS_FAN_CONF" status 2>/dev/null)" || status=""
+  have_temp="$(printf "%s\n" "$status" | sed -n 's/.*"have_temp":\(true\|false\).*/\1/p' | head -n 1)"
+  temp="$(printf "%s\n" "$status" | sed -n 's/.*"temp":\([-0-9.]*\).*/\1/p' | head -n 1)"
+  rpm="$(printf "%s\n" "$status" | sed -n 's/.*"rpm":\([-0-9.]*\).*/\1/p' | head -n 1)"
+
+  if [ "$have_temp" != "true" ] || ! [[ "$temp" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    temp="N/A"
+  else
+    temp="${temp} °C"
+  fi
+  if ! [[ "$rpm" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    rpm="N/A"
+  else
+    rpm="${rpm} RPM"
+  fi
+
+  # Keep the live telemetry pinned at the top while the prompts advance below.
+  printf '\033[s\033[6;1H'
+  printf "  当前 GPU 温度：%-18s\033[K\n" "$temp"
+  printf "  当前风扇转速：%-18s\033[K\n" "$rpm"
+  printf "  硬件最大转速：%-18s\033[K\n" "${max_rpm} RPM"
+  printf "  输入单位：%-22s\033[K\n" "$unit_label"
+  printf '\033[u'
+}
+
 ttytools_fan_edit_curve() {
   ttytools_fan_require_macos || return
   ttytools_fan_ensure_installed || return
   ttytools_fan_load_curve
 
-  printf "\nGPU 温度 / 风扇目标转速曲线\n"
-  printf "输入 0–100%%；留空保留当前值。温度升高时转速不能降低。\n\n"
-  local i value
-  for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
-    read -r -p "GPU ${TTYTOOLS_FAN_TEMPS[$i]}°C → 风扇转速 [${TTYTOOLS_FAN_PCTS[$i]}%]：" value
-    [ -n "$value" ] && TTYTOOLS_FAN_PCTS[$i]="$value"
+  local max_rpm
+  max_rpm="$(ttytools_fan_read_hw_max)" || return 1
+
+  clear 2>/dev/null || true
+  show_header
+  printf "\n"
+  printf "  当前 GPU 温度：读取中……\n"
+  printf "  当前风扇转速：读取中……\n"
+  printf "  硬件最大转速：%s RPM\n" "$max_rpm"
+  printf "  输入单位：待选择\n"
+  printf "\n"
+  printf "  温度曲线编辑\n"
+  printf "  百分比模式：输入 0–100；RPM 模式：输入 1000–%s。\n" "$max_rpm"
+  printf "  留空保留当前值；温度升高时目标转速不能降低。\n\n"
+
+  local unit_choice unit unit_label
+  ttytools_fan_refresh_status_panel "$max_rpm" "待选择"
+  while true; do
+    read -r -p "输入方式：1 百分比  2 目标转速 RPM [1]：" unit_choice || return 1
+    case "${unit_choice:-1}" in
+      1) unit="pct"; unit_label="百分比" ; break ;;
+      2) unit="rpm"; unit_label="RPM" ; break ;;
+      *) printf "请输入 1 或 2。\n" ;;
+    esac
   done
 
-  ttytools_fan_validate_curve || {
+  local i value current current_rpm prompt
+  for i in "${!TTYTOOLS_FAN_TEMPS[@]}"; do
+    while true; do
+      ttytools_fan_refresh_status_panel "$max_rpm" "$unit_label"
+      current="$(ttytools_fan_curve_value_for_unit "$i" "$unit" "$max_rpm")"
+      current_rpm="$(ttytools_fan_curve_value_to_rpm "$i" "$max_rpm")"
+
+      if [ "$unit" = "rpm" ]; then
+        prompt="GPU ${TTYTOOLS_FAN_TEMPS[$i]}°C → 目标转速 [${current} RPM]："
+      else
+        prompt="GPU ${TTYTOOLS_FAN_TEMPS[$i]}°C → 风扇转速 [${current}% / 约 ${current_rpm} RPM]："
+      fi
+
+      read -r -p "$prompt" value || return 1
+      [ -n "$value" ] || break
+
+      if ! [[ "$value" =~ ^[0-9]+$ ]]; then
+        printf "请输入整数。\n"
+        continue
+      fi
+
+      if [ "$unit" = "rpm" ]; then
+        if [ "$value" -lt 1000 ] || [ "$value" -gt "$max_rpm" ]; then
+          printf "请输入 1000–%s RPM 之间的整数。\n" "$max_rpm"
+          continue
+        fi
+        TTYTOOLS_FAN_RPM_OVERRIDES[$i]="$value"
+      else
+        if [ "$value" -gt 100 ]; then
+          printf "请输入 0–100 之间的整数。\n"
+          continue
+        fi
+        TTYTOOLS_FAN_PCTS[$i]="$value"
+        TTYTOOLS_FAN_RPM_OVERRIDES[$i]=""
+      fi
+      break
+    done
+  done
+
+  ttytools_fan_validate_curve "$max_rpm" || {
     printf "\n曲线未保存，请重新编辑。\n"
     return 1
   }
 
-  local max_rpm
-  max_rpm="$(ttytools_fan_read_hw_max)" || return 1
   ttytools_fan_generate_config "$max_rpm" || return 1
   ttytools_fan_save_curve || return 1
 

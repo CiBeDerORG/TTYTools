@@ -3,7 +3,7 @@ name: GPU fan control validation
 on:
   push:
     branches:
-      - feat/gpu-fan-control
+      - 'feat/**'
   pull_request:
     branches:
       - main
@@ -41,5 +41,5 @@ jobs:
           kern_return_t IOServiceClose(io_connect_t);
           #endif
           EOF
-          cc -fsyntax-only -Wall -Wextra -Wno-unused-parameter -std=c11 \
+          cc -D_POSIX_C_SOURCE=200809L -fsyntax-only -Wall -Wextra -Wno-unused-parameter -std=c11 \
             -I/tmp/ttytools-stubs lib/fanctl/smc.c lib/fanctl/fanctl.c
