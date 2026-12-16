@@ -17,6 +17,10 @@ if [ -f "$SCRIPT_DIR/lib/gpu-fan-control.sh" ]; then
   . "$SCRIPT_DIR/lib/gpu-fan-control.sh"
 fi
 
+if [ -f "$SCRIPT_DIR/lib/model-publish.sh" ]; then
+  . "$SCRIPT_DIR/lib/model-publish.sh"
+fi
+
 init_path() {
   local dir
   for dir in /opt/homebrew/bin /usr/local/bin; do
@@ -126,6 +130,8 @@ main() {
     printf "\n"
     printf "  1. 查看系统状态（内存 / CPU / GPU / 温度 / 风扇）\n"
     printf "  2. AI 精简模式（可恢复）\n"
+    printf "  3. 模型发布（Splash）\n"
+    printf "  4. 模型下载（待开发）\n"
     printf "  5. GPU 温控风扇（20–100°C 动态曲线）\n"
     printf "  0. 退出\n"
     printf "\n"
@@ -143,6 +149,18 @@ main() {
           pause
         fi
         ;;
+      3)
+        if command -v ttytools_model_publish_menu >/dev/null 2>&1; then
+          ttytools_model_publish_menu
+        else
+          printf "\n模型发布模块文件缺失：$SCRIPT_DIR/lib/model-publish.sh\n"
+          pause
+        fi
+        ;;
+      4)
+        printf "\n模型下载功能尚未实现。\n"
+        pause
+        ;;
       5)
         if command -v ttytools_gpu_fan_menu >/dev/null 2>&1; then
           ttytools_gpu_fan_menu
@@ -156,7 +174,7 @@ main() {
         exit 0
         ;;
       *)
-        printf "\n无效选项，请输入 1、2、5 或 0。\n"
+        printf "\n无效选项，请输入 1、2、3、4、5 或 0。\n"
         sleep 1
         ;;
     esac
