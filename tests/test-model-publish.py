@@ -40,7 +40,7 @@ class ModelPublishTests(unittest.TestCase):
             custom_path.mkdir()
             config_path = Path(temporary) / "model-repository.path"
             with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
-                with patch("builtins.input", side_effect=["2", str(custom_path)]):
+                with patch("builtins.input", side_effect=["2", str(custom_path), "y"]):
                     selected = model_publish.ask_path()
             self.assertEqual(selected, custom_path.resolve())
             self.assertEqual(
