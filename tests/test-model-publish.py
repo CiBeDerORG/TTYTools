@@ -18,20 +18,24 @@ class ModelPublishTests(unittest.TestCase):
             model_publish.DEFAULT_REPOSITORY_PATH,
             Path("/Volumes/爱国者1T/模型"),
         )
+        self.assertEqual(model_publish.DEFAULT_REPOSITORY_VOLUME_NAME, "爱国者1T")
 
-    def test_ask_path_selects_and_persists_default_repository(self):
+    def test_ask_path_selects_and_persists_mounted_default_repository(self):
         with tempfile.TemporaryDirectory() as temporary:
             default_path = Path(temporary) / "模型"
             default_path.mkdir()
             config_path = Path(temporary) / "model-repository.path"
-            with patch.object(model_publish, "DEFAULT_REPOSITORY_PATH", default_path):
+            with patch.object(
+                model_publish, "resolve_default_repository_path",
+                return_value=default_path,
+            ):
                 with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
                     with patch("builtins.input", side_effect=["1"]):
                         selected = model_publish.ask_path()
-            self.assertEqual(selected, default_path.resolve())
+            self.assertEqual(selected, default_path)
             self.assertEqual(
                 config_path.read_text(encoding="utf-8").strip(),
-                str(default_path.resolve()),
+                str(default_path),
             )
 
     def test_ask_path_custom_option_preserves_custom_directory(self):
@@ -48,16 +52,98 @@ class ModelPublishTests(unittest.TestCase):
                 str(custom_path.resolve()),
             )
 
-    def test_ask_path_does_not_save_missing_default_repository(self):
+    def test_default_repository_mounts_external_volume_before_returning_path(self):
         with tempfile.TemporaryDirectory() as temporary:
-            config_path = Path(temporary) / "model-repository.path"
-            missing_default = Path(temporary) / "external-drive-not-mounted" / "模型"
-            with patch.object(model_publish, "DEFAULT_REPOSITORY_PATH", missing_default):
-                with patch.object(model_publish, "REPOSITORY_CONFIG", config_path):
-                    with patch("builtins.input", side_effect=["1"]):
-                        selected = model_publish.ask_path()
-            self.assertIsNone(selected)
-            self.assertFalse(config_path.exists())
+            mount_root = Path(temporary) / "爱国者1T"
+            repository = mount_root / "模型"
+            repository.mkdir(parents=True)
+            volume_info = {
+                "DeviceIdentifier": "disk4s2",
+                "VolumeName": "爱国者1T",
+                "MountPoint": None,
+                "Internal": False,
+            }
+            mounted_info = dict(volume_info, MountPoint=str(mount_root))
+            completed = __import__("subprocess").CompletedProcess(
+                args=[], returncode=0, stdout=b"", stderr=b""
+            )
+            with patch.object(model_publish, "find_external_volume", return_value=volume_info):
+                with patch.object(model_publish, "run_diskutil", return_value=completed) as mount:
+                    with patch.object(model_publish, "diskutil_plist", return_value=mounted_info):
+                        selected = model_publish.resolve_default_repository_path()
+            self.assertEqual(selected, repository.resolve())
+            mount.assert_called_once_with("mount", "disk4s2")
+
+    def test_default_repository_uses_existing_mount_without_remounting(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            mount_root = Path(temporary) / "爱国者1T"
+            repository = mount_root / "模型"
+            repository.mkdir(parents=True)
+            volume_info = {
+                "DeviceIdentifier": "disk4s2",
+                "VolumeName": "爱国者1T",
+                "MountPoint": str(mount_root),
+                "Internal": False,
+            }
+            with patch.object(model_publish, "find_external_volume", return_value=volume_info):
+                with patch.object(model_publish, "run_diskutil") as mount:
+                    selected = model_publish.resolve_default_repository_path()
+            self.assertEqual(selected, repository.resolve())
+            mount.assert_not_called()
+
+    def test_default_repository_reports_missing_model_folder_after_mount(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            mount_root = Path(temporary) / "爱国者1T"
+            mount_root.mkdir()
+            volume_info = {
+                "DeviceIdentifier": "disk4s2",
+                "VolumeName": "爱国者1T",
+                "MountPoint": str(mount_root),
+                "Internal": False,
+            }
+            with patch.object(model_publish, "find_external_volume", return_value=volume_info):
+                with self.assertRaisesRegex(RuntimeError, "模型文件夹"):
+                    model_publish.resolve_default_repository_path()
+
+    def test_volume_identifier_search_includes_apfs_volumes_and_exact_names(self):
+        listing = {
+            "AllDisksAndPartitions": [{
+                "DeviceIdentifier": "disk4",
+                "Partitions": [{
+                    "DeviceIdentifier": "disk4s1",
+                    "VolumeName": "EFI",
+                }],
+                "APFSVolumes": [
+                    {"DeviceIdentifier": "disk5s1", "VolumeName": "爱国者1T"},
+                    {"DeviceIdentifier": "disk5s2", "VolumeName": "爱国者1T Backup"},
+                ],
+            }]
+        }
+        self.assertEqual(
+            model_publish.volume_identifiers_by_name(listing, "爱国者1T"),
+            ["disk5s1"],
+        )
+
+    def test_find_external_volume_rejects_internal_volume(self):
+        listing = {
+            "AllDisksAndPartitions": [{
+                "Partitions": [{
+                    "DeviceIdentifier": "disk1s2",
+                    "VolumeName": "爱国者1T",
+                }]
+            }]
+        }
+        internal_info = {
+            "DeviceIdentifier": "disk1s2",
+            "VolumeName": "爱国者1T",
+            "Internal": True,
+        }
+        with patch.object(
+            model_publish, "diskutil_plist",
+            side_effect=[listing, internal_info],
+        ):
+            with self.assertRaisesRegex(RuntimeError, "外置磁盘"):
+                model_publish.find_external_volume("爱国者1T")
 
     def test_gguf_identity_keeps_quantization_and_removes_split_suffix(self):
         name, quant = model_publish.gguf_identity(
