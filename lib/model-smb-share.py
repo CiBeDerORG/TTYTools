@@ -117,7 +117,7 @@ def add_user_to_smb_sacl(username: str) -> tuple[bool, str]:
     guid = user_guid(username)
     if not guid:
         return False, "无法读取当前用户 GeneratedUID，未修改 SMB 访问控制组"
-    members = group.stdout
+    members = set(re.findall(r"[A-Za-z0-9._-]+", group.stdout))
     if username not in members:
         result = sudo_run([DSCL, "/Local/Default", "-append",
                            "/Groups/com.apple.access_smb", "GroupMembership", username])
