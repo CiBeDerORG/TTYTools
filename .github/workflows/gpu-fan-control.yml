@@ -3,6 +3,7 @@ name: GPU fan control validation
 on:
   push:
     branches:
+      - main
       - 'feat/**'
       - 'fix/**'
   pull_request:
