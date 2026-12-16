@@ -526,6 +526,14 @@ def check_model_folder(folder: Path) -> list[str]:
     return issues
 
 
+def manage_smb_share() -> None:
+    helper = Path(__file__).with_name("model-smb-share.py")
+    if not helper.is_file():
+        print(f"SMB 共享模块缺失：{helper}")
+        return
+    subprocess.run([sys.executable, str(helper)], check=False)
+
+
 def model_repository_menu() -> None:
     while True:
         repository = repository_path()
@@ -534,6 +542,8 @@ def model_repository_menu() -> None:
         print("  1. 设置 / 更换模型仓库")
         print("  2. 查看仓库模型")
         print("  3. 检查模型文件完整性")
+        print("  4. （预留）")
+        print("  5. SMB 网络共享（无桌面模式）")
         print("  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -545,6 +555,8 @@ def model_repository_menu() -> None:
                 show_repo_models(repository)
             else:
                 print("请先设置有效的模型仓库。")
+        elif choice == "5":
+            manage_smb_share()
         elif choice == "3":
             if not repository or not repository.is_dir():
                 print("请先设置有效的模型仓库。")
