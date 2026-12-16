@@ -22,6 +22,10 @@ jobs:
         run: |
           python3 -m py_compile lib/model-publish.py tests/test-model-publish.py
           python3 tests/test-model-publish.py
+      - name: Check explicit Splash model path option
+        run: |
+          bash start-splash.sh --help | grep -q -- "--model-dir PATH"
+          if bash start-splash.sh --model-dir >/dev/null 2>&1; then exit 1; else test "$?" -eq 2; fi
       - name: Test AppleSMC fan mode key detection
         run: |
           cc -std=c11 -Wall -Wextra -Ilib/fanctl tests/test-fan-mode-key.c -o /tmp/test-fan-mode-key
