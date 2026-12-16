@@ -417,7 +417,7 @@ ttytools_fan_edit_curve() {
   local unit_choice unit unit_label
   ttytools_fan_refresh_status_panel "$max_rpm" "待选择"
   while true; do
-    read -r -p "输入方式：1 百分比  2 目标转速 RPM [1]：" unit_choice
+    read -r -p "输入方式：1 百分比  2 目标转速 RPM [1]：" unit_choice || return 1
     case "${unit_choice:-1}" in
       1) unit="pct"; unit_label="百分比" ; break ;;
       2) unit="rpm"; unit_label="RPM" ; break ;;
@@ -438,7 +438,7 @@ ttytools_fan_edit_curve() {
         prompt="GPU ${TTYTOOLS_FAN_TEMPS[$i]}°C → 风扇转速 [${current}% / 约 ${current_rpm} RPM]："
       fi
 
-      read -r -p "$prompt" value
+      read -r -p "$prompt" value || return 1
       [ -n "$value" ] || break
 
       if ! [[ "$value" =~ ^[0-9]+$ ]]; then
