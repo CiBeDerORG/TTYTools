@@ -595,11 +595,10 @@ static int resolve_mode(const fan_t *f, int mode, bool verbose) {
  *
  *   floor  raise F0Mn and leave the SMC's algorithm in charge above it. Safe,
  *          but F0Mn is read-only on some machines, so it is not always an option.
- *   force  F0Md=1 pins the fan at F0Tg. F0Tg is only an input while F0Md is 1;
- *          in auto mode it is the SMC's own output and writing it does nothing,
- *          so the mode flag has to land first.
+ *   force  F<N>md/F<N>Md=1 pins the fan at F<N>Tg. The target is only an input
+ *          while manual mode is enabled, so the mode flag has to land first.
  *
- * In force mode the base step deliberately hands control back (F0Md=0) instead
+ * In force mode the base step deliberately hands control back (mode=0) instead
  * of pinning the fan at its minimum. At that step we want exactly what the SMC
  * would do anyway, and it means an unclean death leaves the machine on its own
  * thermostat rather than nailed to 1000 rpm while it heats up - which is the
@@ -1408,7 +1407,8 @@ static int cmd_auto(void) {
         fprintf(stderr, "SMC write failed - run as root\n");
         return 1;
     }
-    printf("fan returned to SMC control (F0Md=0, F0Mn=%.0f)\n", cfg.min_rpm);
+    printf("fan returned to SMC control (%s=0, F0Mn=%.0f)\n",
+           fans.f[0].has_mode ? fans.f[0].mode.name : "mode", cfg.min_rpm);
     return 0;
 }
 
