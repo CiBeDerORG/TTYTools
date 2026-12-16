@@ -14,6 +14,7 @@ USE_APP_KEY=0
 ACTION=start
 CLI_PORT=""
 CLI_GPU_MEMORY=""
+CLI_MODEL_DIR=""
 FOREGROUND=0
 IMAGE_MODE=""
 PROJECTOR_PATH=""
@@ -38,6 +39,7 @@ usage() {
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
+  --model-dir PATH           直接使用指定的本地 GGUF/MLX 模型路径，跳过模型选择
 
 首次使用请先交互运行一次，选择模型。之后可直接使用 -y。
 图片识别默认开启，交互时直接回车或使用 -y 都采用这个默认值。
@@ -66,6 +68,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       PROJECTOR_PATH="$2"
+      shift
+      ;;
+    --model-dir)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        echo '--model-dir 需要一个本地模型文件或目录路径。' >&2
+        exit 2
+      fi
+      CLI_MODEL_DIR="$2"
       shift
       ;;
     status|--status|stop|--stop)
