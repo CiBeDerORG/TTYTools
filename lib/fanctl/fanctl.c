@@ -633,11 +633,20 @@ static bool fan_apply(const fan_t *f, const cfg_t *c, double rpm, bool *wrote) {
     }
 
     if (!skey_read(&f->mode, &cur) || cur != 1) {
-        if (!skey_write_confirm(&f->mode, 1, 2.0)) return false;
+        if (!skey_write_confirm(&f->mode, 1, 2.0)) {
+            /* A timed-out confirmation may still have changed the mode. */
+            (void)skey_write_confirm(&f->mode, 0, 2.0);
+            return false;
+        }
         *wrote = true;
     }
     if (!skey_read(&f->target, &cur) || fabs(cur - rpm) > 1.0) {
-        if (!skey_write_confirm(&f->target, rpm, 2.0)) return false;
+        if (!skey_write_confirm(&f->target, rpm, 2.0)) {
+            /* Never leave the fan pinned to a stale target after a failed
+             * target update. Hand it back to the SMC before reporting failure. */
+            (void)skey_write_confirm(&f->mode, 0, 2.0);
+            return false;
+        }
         *wrote = true;
     }
     return true;
@@ -661,15 +670,17 @@ static bool fanset_apply(const fanset_t *fs, const cfg_t *c, double rpm, bool *w
 
 static bool fan_release(const fan_t *f, const cfg_t *c) {
     bool released = false;
+    bool ok = true;
     if (f->has_fmin && skey_writable(&f->fmin)) {
-        if (!skey_write_confirm(&f->fmin, c->min_rpm, 2.0)) return false;
         released = true;
+        ok = skey_write_confirm(&f->fmin, c->min_rpm, 2.0) && ok;
     }
+    /* Always attempt to hand control back, even if restoring the floor failed. */
     if (f->has_mode) {
-        if (!skey_write_confirm(&f->mode, 0, 2.0)) return false;
         released = true;
+        ok = skey_write_confirm(&f->mode, 0, 2.0) && ok;
     }
-    return released;
+    return released && ok;
 }
 
 static bool fanset_release(const fanset_t *fs, const cfg_t *c) {
