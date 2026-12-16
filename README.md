@@ -57,7 +57,7 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 Menu 3 uses one top-level repository folder per model. Configure an external repository in the menu; each folder may contain one or more GGUF quantizations or an MLX checkpoint. Publishing first searches Splash's model directory (including resolved GGUF targets) by model identity. If a match exists, choose the installed target; otherwise TTYTools copies the complete repository folder into `SPLASH_DATA_DIR/models/TTYTools/` (or `~/Library/Application Support/Splash/models/TTYTools/` by default), verifies the copy, and starts the selected local target through `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes are both available.
 
-When setting the repository, option **1** selects the built-in external-disk path `/Volumes/爱国者1T/模型`; option **2** lets you enter a custom existing folder. The default is saved only when the external disk and directory are mounted and accessible.
+When setting the repository, option **1** discovers the external volume named `爱国者1T` with `diskutil`, verifies that its backing device is external, mounts it automatically when needed, and then selects its `模型` directory (normally `/Volumes/爱国者1T/模型`). Option **2** lets you enter a custom existing folder. If multiple external volumes have the same name, the script stops rather than mounting an arbitrary one.
 
 Uninstall is deliberately limited to the `models/TTYTools/` directory created by this feature. It never removes Splash-managed `.resolved` caches, downloaded Hub snapshots, or the external repository source. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
 
