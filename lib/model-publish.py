@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import re
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ from typing import Any
 CONFIG_DIR = Path.home() / ".config" / "ttytools"
 REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
 DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/模型")
+DEFAULT_REPOSITORY_VOLUME_NAME = "爱国者1T"
+DISKUTIL = "/usr/sbin/diskutil"
 APP_SUPPORT = Path.home() / "Library" / "Application Support" / "Splash"
 PRUNE_DIRS = {
     ".git", ".cache", ".locks", "blobs", "refs", "datasets",
@@ -196,6 +199,166 @@ def save_repository_path(path: Path) -> None:
     os.chmod(REPOSITORY_CONFIG, 0o600)
 
 
+
+def run_diskutil(*args: str, sudo: bool = False) -> subprocess.CompletedProcess:
+    command = [DISKUTIL, *args]
+    if sudo and os.geteuid() != 0:
+        command.insert(0, "/usr/bin/sudo")
+    return subprocess.run(command, capture_output=True, text=False, check=False)
+
+
+def diskutil_plist(*args: str) -> dict[str, Any]:
+    result = run_diskutil(*args)
+    if result.returncode:
+        detail = (result.stderr or result.stdout or b"").decode(
+            "utf-8", errors="replace"
+        ).strip()
+        raise RuntimeError(detail or f"diskutil {' '.join(args)} 执行失败")
+    try:
+        data = plistlib.loads(result.stdout or b"")
+    except (plistlib.InvalidFileException, ValueError) as exc:
+        raise RuntimeError(f"无法解析 diskutil {' '.join(args)} 返回的磁盘信息：{exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError("diskutil 返回了无法识别的磁盘信息")
+    return data
+
+
+def volume_identifiers_by_name(data: Any, volume_name: str) -> list[str]:
+    """Find exact volume-name matches in diskutil list -plist, including APFS volumes."""
+    identifiers: set[str] = set()
+
+    def visit(value: Any) -> None:
+        if isinstance(value, dict):
+            if value.get("VolumeName") == volume_name:
+                identifier = value.get("DeviceIdentifier")
+                if isinstance(identifier, str) and re.fullmatch(r"disk[0-9]+s[0-9]+", identifier):
+                    identifiers.add(identifier)
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(data.get("AllDisksAndPartitions", data) if isinstance(data, dict) else data)
+    return sorted(identifiers)
+
+
+def volume_is_external(info: dict[str, Any]) -> bool:
+    """Fail closed unless diskutil can positively identify an external physical store."""
+    internal = info.get("Internal")
+    if internal is True:
+        return False
+    if internal is False or str(info.get("DeviceLocation", "")).casefold() == "external":
+        return True
+
+    physical_ids: list[str] = []
+    parent = info.get("ParentWholeDisk")
+    if isinstance(parent, str) and re.fullmatch(r"disk[0-9]+", parent):
+        physical_ids.append(parent)
+    stores = info.get("APFSPhysicalStores", [])
+    if isinstance(stores, list):
+        for store in stores:
+            if isinstance(store, dict):
+                identifier = store.get("APFSPhysicalStore") or store.get("DeviceIdentifier")
+                if isinstance(identifier, str) and re.fullmatch(r"disk[0-9]+s[0-9]+", identifier):
+                    physical_ids.append(identifier)
+
+    for identifier in dict.fromkeys(physical_ids):
+        try:
+            physical_info = diskutil_plist("info", "-plist", identifier)
+        except RuntimeError:
+            continue
+        if physical_info.get("Internal") is False:
+            return True
+    return False
+
+
+def find_external_volume(volume_name: str) -> dict[str, Any]:
+    """Locate a volume by exact name and verify that its backing disk is external."""
+    listing = diskutil_plist("list", "-plist")
+    identifiers = volume_identifiers_by_name(listing, volume_name)
+    candidates: list[dict[str, Any]] = []
+    for identifier in identifiers:
+        try:
+            info = diskutil_plist("info", "-plist", identifier)
+        except RuntimeError:
+            continue
+        if info.get("VolumeName") != volume_name or not volume_is_external(info):
+            continue
+        info.setdefault("DeviceIdentifier", identifier)
+        candidates.append(info)
+
+    if not candidates:
+        raise RuntimeError(
+            f"没有找到名称为「{volume_name}」且确认属于外置磁盘的卷。"
+            "请检查硬盘连接，或使用「自定义路径」。"
+        )
+
+    preferred_mount = str(Path("/Volumes") / volume_name)
+    exact_mounts = [
+        item for item in candidates
+        if item.get("MountPoint") and os.path.realpath(str(item["MountPoint"])) == preferred_mount
+    ]
+    if len(exact_mounts) == 1:
+        return exact_mounts[0]
+
+    mounted = [item for item in candidates if item.get("MountPoint")]
+    if len(mounted) == 1:
+        return mounted[0]
+    if len(candidates) == 1:
+        return candidates[0]
+
+    devices = ", ".join(str(item.get("DeviceIdentifier", "unknown")) for item in candidates)
+    raise RuntimeError(
+        f"发现多个同名外置卷「{volume_name}」({devices})，无法安全自动选择；"
+        "请使用「自定义路径」指定正确的模型仓库。"
+    )
+
+
+def resolve_default_repository_path() -> Path:
+    """Discover and mount the configured external volume before using its model folder."""
+    volume = find_external_volume(DEFAULT_REPOSITORY_VOLUME_NAME)
+    identifier = volume.get("DeviceIdentifier")
+    if not isinstance(identifier, str) or not re.fullmatch(r"disk[0-9]+s[0-9]+", identifier):
+        raise RuntimeError("已找到外置卷，但 diskutil 未返回有效的卷标识符。")
+
+    mount_point = volume.get("MountPoint")
+    if not mount_point or not Path(str(mount_point)).is_dir():
+        print(f"正在挂载外置磁盘「{DEFAULT_REPOSITORY_VOLUME_NAME}」({identifier})……")
+        result = run_diskutil("mount", identifier)
+        if result.returncode and os.geteuid() != 0:
+            # Mounting normally works as the logged-in user. Retry with sudo only
+            # when macOS reports that elevated authorization is required.
+            result = run_diskutil("mount", identifier, sudo=True)
+        if result.returncode:
+            detail = (result.stderr or result.stdout or b"").decode(
+                "utf-8", errors="replace"
+            ).strip()
+            raise RuntimeError(
+                f"外置磁盘挂载失败：{detail or f'diskutil mount {identifier}'}"
+            )
+        volume = diskutil_plist("info", "-plist", identifier)
+        mount_point = volume.get("MountPoint")
+
+    if not mount_point:
+        raise RuntimeError(
+            f"外置磁盘「{DEFAULT_REPOSITORY_VOLUME_NAME}」已执行挂载命令，"
+            "但 diskutil 没有返回挂载点。"
+        )
+
+    mount_root = Path(str(mount_point))
+    if not mount_root.is_dir():
+        raise RuntimeError(f"磁盘挂载点不可访问：{mount_root}")
+
+    repository = mount_root / DEFAULT_REPOSITORY_PATH.name
+    if not repository.is_dir():
+        raise RuntimeError(
+            f"外置磁盘已挂载：{mount_root}\n"
+            f"但模型仓库目录不存在：{repository}\n"
+            "请确认硬盘内存在「模型」文件夹。"
+        )
+    return repository.resolve()
+
 def ask_path() -> Path | None:
     print("\n========== 设置模型仓库 ==========")
     print(f"  1. 默认值：{DEFAULT_REPOSITORY_PATH}")
@@ -206,12 +369,11 @@ def ask_path() -> Path | None:
     if choice == "0" or not choice:
         return None
     if choice == "1":
-        path = DEFAULT_REPOSITORY_PATH
-        if not path.is_dir():
-            print(f"默认模型仓库不可访问：{path}")
-            print("请确认「爱国者1T」外置硬盘已挂载，且「模型」目录存在。")
+        try:
+            path = resolve_default_repository_path()
+        except RuntimeError as exc:
+            print("默认模型仓库设置失败：" + str(exc))
             return None
-        path = path.resolve()
         save_repository_path(path)
         print(f"模型仓库已设置为默认位置：{path}")
         return path
