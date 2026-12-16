@@ -36,6 +36,7 @@ The launcher starts Splash in the background by default, so closing the terminal
 ./start-splash.sh --status --port 8000    # inspect startup/readiness
 ./start-splash.sh --stop --port 8000      # stop the background server
 ./start-splash.sh --gpu-memory 24         # interactive setup, GPU limit set to 24 GiB
+./start-splash.sh --model-dir /models/Qwen4 # launch an explicit local model path
 ./start-splash.sh -y --gpu-memory 23      # non-interactive setup, GPU limit set to 23 GiB
 ```
 
@@ -47,8 +48,16 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
 2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
+3. **Model publishing** — upgrade Splash, select a model from an external repository, reuse a matching local Splash model or copy it into Splash's model directory, then launch it through `start-splash.sh`; uninstall only removes TTYTools-managed copies.
+4. **Model downloading** — planned, not implemented yet.
 5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
 0. **Exit**
+
+## Model publishing
+
+Menu 3 uses one top-level repository folder per model. Configure an external repository in the menu; each folder may contain one or more GGUF quantizations or an MLX checkpoint. Publishing first searches Splash's model directory (including resolved GGUF targets) by model identity. If a match exists, choose the installed target; otherwise TTYTools copies the complete repository folder into `SPLASH_DATA_DIR/models/TTYTools/` (or `~/Library/Application Support/Splash/models/TTYTools/` by default), verifies the copy, and starts the selected local target through `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes are both available.
+
+Uninstall is deliberately limited to the `models/TTYTools/` directory created by this feature. It never removes Splash-managed `.resolved` caches, downloaded Hub snapshots, or the external repository source. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
 
 ## GPU fan control
 
@@ -80,5 +89,5 @@ TTYTools does not modify Apple system LaunchDaemons, Siri system daemons, third-
 ## Design principles
 
 - CLI-first; no always-running TTYTools application daemon. The optional fan controller runs as a LaunchDaemon only after explicit activation.
-- No Docker, Node.js, Python runtime, or database is required.
+- No Docker, Node.js, bundled Python runtime, or database is required; model publishing and the Splash launcher use the system/Homebrew Python 3.
 - Changes are opt-in, recorded before application, and have an explicit restore path.
