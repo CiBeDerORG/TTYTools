@@ -25,6 +25,7 @@ GGUF_QUANT = re.compile(
     re.IGNORECASE,
 )
 GGUF_SHARD = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
+QUANT_FOLDER = re.compile(r"(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)", re.IGNORECASE)
 SHARD_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
@@ -138,6 +139,10 @@ def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
         for (model_name, variant), names in sorted(
             groups.items(), key=lambda item: (item[0][0].casefold(), item[0][1] or "")
         ):
+            folder_variant = QUANT_FOLDER.fullmatch(current_path.name)
+            if variant is None and folder_variant and current_path.parent.name.casefold().endswith("-gguf"):
+                model_name = current_path.parent.name[:-5]
+                variant = folder_variant.group(1).upper()
             if len(groups) == 1:
                 target_path = str(current_path)
             else:
@@ -335,6 +340,11 @@ def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
             shutil.copytree(source, staging, symlinks=True)
         copied_targets = scan_targets(staging)
         source_targets = scan_targets(source)
+        copied_size = folder_size(staging)
+        if copied_size != size:
+            raise RuntimeError(
+                f"复制后文件大小不一致：源 {human_size(size)}，目标 {human_size(copied_size)}"
+            )
         if not copied_targets or len(copied_targets) != len(source_targets):
             raise RuntimeError(
                 f"复制后模型检查不一致：源 {len(source_targets)} 项，目标 {len(copied_targets)} 项"
