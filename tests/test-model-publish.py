@@ -63,6 +63,17 @@ class ModelPublishTests(unittest.TestCase):
             self.assertEqual(targets[0]["kind"], "MLX")
             self.assertEqual(targets[0]["model_name"], "Example-MLX")
 
+    def test_copy_source_rejects_symlinks_outside_repository(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            repository = base / "repository"
+            repository.mkdir()
+            outside = base / "outside.safetensors"
+            outside.write_bytes(b"not part of repository")
+            (repository / "weights.safetensors").symlink_to(outside)
+            with self.assertRaises(ValueError):
+                model_publish.validate_copy_source(repository)
+
     def test_integrity_check_reports_missing_gguf_shard(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "Broken-Model"
