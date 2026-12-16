@@ -26,7 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "1.4.0-ttytools.1"
+#define VERSION "1.4.1-ttytools.1"
 #define DEFAULT_CONF "/usr/local/etc/ttytools-gpu-fan.conf"
 #define RUN_DIR      "/usr/local/var/run"
 #define PAUSE_FILE   RUN_DIR "/ttytools-gpu-fan.paused"
@@ -40,7 +40,7 @@
 
 /* ---------------------------------------------------------------- config */
 
-enum { MODE_FLOOR = 0, MODE_FORCE = 1, MODE_AUTO = 2 };
+enum { MODE_FLOOR = 0, MODE_FORCE = 1, MODE_AUTO = 2, MODE_UNSUPPORTED = 3 };
 enum { AGG_MEAN = 0, AGG_MAX = 1 };
 
 typedef struct { double temp; double rpm; } step_t;
@@ -202,12 +202,22 @@ typedef struct {
     int    idx;      /* the N in F<N>Ac         */
     skey_t actual;   /* F<N>Ac - measured RPM   */
     skey_t target;   /* F<N>Tg - requested RPM  */
-    skey_t mode;     /* F<N>Md - 0 auto, 1 forced */
+    skey_t mode;     /* F<N>md or F<N>Md - 0 auto, 1 forced */
     skey_t fmin;     /* F<N>Mn - minimum RPM    */
     skey_t fmax;     /* F<N>Mx - maximum RPM    */
     bool   has_mode, has_fmin;
     double hw_max;   /* F<N>Mx as read at startup, 0 if implausible */
 } fan_t;
+
+static bool fan_mode_init(skey_t *mode, int idx) {
+    char k[5];
+    /* AppleSMC key names are case-sensitive. Some Apple Silicon firmware uses
+     * F<N>md (lowercase d); other Macs expose F<N>Md (uppercase D). */
+    snprintf(k, sizeof k, "F%dmd", idx);
+    if (skey_init(mode, k)) return true;
+    snprintf(k, sizeof k, "F%dMd", idx);
+    return skey_init(mode, k);
+}
 
 static bool fan_init(fan_t *f, int idx) {
     char k[5];
@@ -216,7 +226,7 @@ static bool fan_init(fan_t *f, int idx) {
     snprintf(k, sizeof k, "F%dAc", idx); if (!skey_init(&f->actual, k)) return false;
     snprintf(k, sizeof k, "F%dTg", idx); if (!skey_init(&f->target, k)) return false;
     snprintf(k, sizeof k, "F%dMx", idx); if (!skey_init(&f->fmax,   k)) return false;
-    snprintf(k, sizeof k, "F%dMd", idx); f->has_mode = skey_init(&f->mode, k);
+    f->has_mode = fan_mode_init(&f->mode, idx);
     snprintf(k, sizeof k, "F%dMn", idx); f->has_fmin = skey_init(&f->fmin, k);
     if (!skey_read(&f->fmax, &f->hw_max) || f->hw_max < 100 || f->hw_max > 20000)
         f->hw_max = 0;
@@ -547,16 +557,36 @@ static double clampd(double v, double lo, double hi) {
 static int resolve_mode(const fan_t *f, int mode, bool verbose) {
     bool floor_ok = f->has_fmin && skey_writable(&f->fmin);
     if (mode == MODE_AUTO) {
+        if (floor_ok) {
+            if (verbose) logf_("mode auto -> floor (F%dMn is writable)", f->idx);
+            return MODE_FLOOR;
+        }
+        if (f->has_mode) {
+            if (verbose)
+                logf_("mode auto -> force (F%dMn is %s; using %s)",
+                      f->idx, !f->has_fmin ? "missing" : "read-only", f->mode.name);
+            return MODE_FORCE;
+        }
         if (verbose)
-            logf_("mode auto -> %s (F%dMn is %s)", floor_ok ? "floor" : "force", f->idx,
-                  !f->has_fmin ? "missing" : floor_ok ? "writable" : "read-only");
-        return floor_ok ? MODE_FLOOR : MODE_FORCE;
+            logf_("error: no supported fan control path (F%dMn is %s and F%dmd/F%dMd is missing)",
+                  f->idx, !f->has_fmin ? "missing" : "read-only", f->idx, f->idx);
+        return MODE_UNSUPPORTED;
     }
     if (mode == MODE_FLOOR && !floor_ok) {
+        if (f->has_mode) {
+            if (verbose)
+                logf_("warn: F%dMn is %s here, falling back to force via %s", f->idx,
+                      f->has_fmin ? "read-only" : "missing", f->mode.name);
+            return MODE_FORCE;
+        }
         if (verbose)
-            logf_("warn: F%dMn is %s here, falling back to force mode", f->idx,
-                  f->has_fmin ? "read-only" : "missing");
-        return MODE_FORCE;
+            logf_("error: floor mode unavailable and F%dmd/F%dMd is missing", f->idx, f->idx);
+        return MODE_UNSUPPORTED;
+    }
+    if (mode == MODE_FORCE && !f->has_mode) {
+        if (verbose)
+            logf_("error: force mode unavailable; F%dmd/F%dMd is missing", f->idx, f->idx);
+        return MODE_UNSUPPORTED;
     }
     return mode;
 }
@@ -575,37 +605,43 @@ static int resolve_mode(const fan_t *f, int mode, bool verbose) {
  * thermostat rather than nailed to 1000 rpm while it heats up - which is the
  * exact failure this tool exists to fix. */
 static bool fan_apply(const fan_t *f, const cfg_t *c, double rpm, bool *wrote) {
-    bool ok = true;
     double cur;
     *wrote = false;
 
-    if (c->mode == MODE_FLOOR && f->has_fmin) {
-        if (f->has_mode && skey_read(&f->mode, &cur) && cur != 0)
-            ok &= skey_write_confirm(&f->mode, 0, 2.0);
-        if (!skey_read(&f->fmin, &cur) || fabs(cur - rpm) > 1.0) {
-            ok &= skey_write_confirm(&f->fmin, rpm, 2.0);
+    if (c->mode == MODE_FLOOR) {
+        if (!f->has_fmin) return false;
+        if (f->has_mode && (!skey_read(&f->mode, &cur) || cur != 0)) {
+            if (!skey_write_confirm(&f->mode, 0, 2.0)) return false;
             *wrote = true;
         }
-        return ok;
+        if (!skey_read(&f->fmin, &cur) || fabs(cur - rpm) > 1.0) {
+            if (!skey_write_confirm(&f->fmin, rpm, 2.0)) return false;
+            *wrote = true;
+        }
+        return true;
     }
+
+    /* F<N>Tg is an input only in manual mode. Do not write it unless the
+     * matching mode key exists and its manual value can be confirmed. */
+    if (!f->has_mode) return false;
 
     if (rpm <= c->min_rpm + 1) {
-        if (f->has_mode && (!skey_read(&f->mode, &cur) || cur != 0)) {
-            ok &= skey_write_confirm(&f->mode, 0, 2.0);
+        if (!skey_read(&f->mode, &cur) || cur != 0) {
+            if (!skey_write_confirm(&f->mode, 0, 2.0)) return false;
             *wrote = true;
         }
-        return ok;
+        return true;
     }
 
-    if (f->has_mode && (!skey_read(&f->mode, &cur) || cur != 1)) {
-        ok &= skey_write_confirm(&f->mode, 1, 2.0);
+    if (!skey_read(&f->mode, &cur) || cur != 1) {
+        if (!skey_write_confirm(&f->mode, 1, 2.0)) return false;
         *wrote = true;
     }
     if (!skey_read(&f->target, &cur) || fabs(cur - rpm) > 1.0) {
-        ok &= skey_write_confirm(&f->target, rpm, 2.0);
+        if (!skey_write_confirm(&f->target, rpm, 2.0)) return false;
         *wrote = true;
     }
-    return ok;
+    return true;
 }
 
 /* One curve, applied to every managed fan, each clamped to its own ceiling:
@@ -660,7 +696,9 @@ static void describe_setup(const cfg_t *c) {
                                        i ? " " : "", g_safety_sensors[i].name);
     logf_("mode=%s agg=%s poll=%.1fs hyst=%.1fC delay=%.0f/%.0fs "
           "slew=%.0f/%.0f rpm/s alpha=%.2f/%.2f steps=%d",
-          c->mode == MODE_FORCE ? "force" : c->mode == MODE_FLOOR ? "floor" : "auto",
+          c->mode == MODE_FORCE ? "force" :
+          c->mode == MODE_FLOOR ? "floor" :
+          c->mode == MODE_UNSUPPORTED ? "unsupported" : "auto",
           c->aggregate == AGG_MAX ? "max" : "mean",
           c->poll, c->hysteresis, c->up_delay, c->down_delay,
           c->slew_up, c->slew_down,
@@ -686,6 +724,11 @@ static int run_daemon(const char *conf) {
      * same writability, and resolving per fan would allow a split that the rest
      * of the loop has no way to represent. */
     cfg.mode = resolve_mode(&fans.f[0], cfg.mode, true);
+    if (cfg.mode == MODE_UNSUPPORTED) {
+        logf_("error: no supported fan control path; leaving the SMC in automatic control");
+        smc_close();
+        return 1;
+    }
 
     /* Ceiling is the most capable fan's; each is clamped to its own on write. */
     double hw_max = 0;
