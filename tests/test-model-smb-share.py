@@ -51,7 +51,7 @@ class ModelSmbShareTests(unittest.TestCase):
         completed = __import__("subprocess").CompletedProcess(
             args=[], returncode=0, stdout="Hash types: CRAM-MD5 SHA1\n", stderr=""
         )
-        with patch.object(smb, "run", return_value=completed):
+        with patch.object(smb, "PWPolicy", "/usr/bin/python3"), patch.object(smb, "run", return_value=completed):
             enabled, _ = smb.smb_hash_status("testuser")
         self.assertFalse(enabled)
 
@@ -62,6 +62,12 @@ class ModelSmbShareTests(unittest.TestCase):
         with patch.object(smb, "run", return_value=completed):
             enabled, _ = smb.smb_hash_status("testuser")
         self.assertTrue(enabled)
+
+    def test_share_text_parser_matches_name_and_exact_path_across_multiple_records(self):
+        listing = """name: OtherShare\npath: /Volumes/Other\nsmb: {\n}\n\nname: TTYTools-ModelRepository\npath: /Volumes/Models\nsmb: {\n}\n"""
+        self.assertTrue(smb.share_text_has_record(listing, "TTYTools-ModelRepository", "/Volumes/Models"))
+        self.assertFalse(smb.share_text_has_record(listing, "TTYTools-ModelRepository", "/Volumes/Other"))
+        self.assertFalse(smb.share_text_has_record(listing, "OtherShare", "/Volumes/Models"))
 
     def test_share_configuration_never_contains_password_fields(self):
         with tempfile.TemporaryDirectory() as temporary:
