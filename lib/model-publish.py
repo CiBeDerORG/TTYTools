@@ -197,7 +197,7 @@ def save_repository_path(path: Path) -> None:
 
 
 def ask_path() -> Path | None:
-    print("\\n========== 设置模型仓库 ==========")
+    print("\n========== 设置模型仓库 ==========")
     print(f"  1. 默认值：{DEFAULT_REPOSITORY_PATH}")
     print("  2. 自定义路径")
     print("  0. 返回")
