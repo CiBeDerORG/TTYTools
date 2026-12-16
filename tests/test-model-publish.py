@@ -102,7 +102,7 @@ class ModelPublishTests(unittest.TestCase):
                 "Internal": False,
             }
             with patch.object(model_publish, "find_external_volume", return_value=volume_info):
-                with self.assertRaisesRegex(RuntimeError, "模型文件夹"):
+                with self.assertRaisesRegex(RuntimeError, "模型仓库目录不存在"):
                     model_publish.resolve_default_repository_path()
 
     def test_volume_identifier_search_includes_apfs_volumes_and_exact_names(self):
