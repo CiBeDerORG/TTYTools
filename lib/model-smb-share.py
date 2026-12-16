@@ -10,8 +10,8 @@ from __future__ import annotations
 import getpass
 import json
 import os
+import pty
 import re
-import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -169,10 +169,14 @@ def initialize_smb_user_auth() -> bool:
         print("此 macOS 版本可能不再支持该旧接口；未尝试修改用户密码。")
         return False
 
-    print("\n现在由 macOS dscl 在终端中安全提示密码。")
-    print("如果提示输入旧密码，请输入当前 Mac 登录密码；新密码也输入同一个密码。")
-    reset = sudo_run([DSCL, ".", "-passwd", f"/Users/{username}"], capture=False)
-    if reset.returncode:
+    print("\n现在进入 dscl 交互终端。")
+    print(f"在 dscl 的 > 提示符下输入：passwd /Users/{username}")
+    print("随后按 dscl 提示输入密码；新密码请再次输入当前 Mac 登录密码。")
+    print("完成后输入 quit 退出 dscl。密码只由 dscl 在终端中读取。")
+    command = [DSCL, "."] if os.geteuid() == 0 else ["/usr/bin/sudo", DSCL, "."]
+    wait_status = pty.spawn(command)
+    reset_code = os.waitstatus_to_exitcode(wait_status)
+    if reset_code:
         print("dscl 密码初始化失败。为避免留下半完成状态，尝试关闭 SMB-NT 哈希生成。")
         sudo_run([PWPolicy, "-u", username, "-sethashtypes", "SMB-NT", "off"])
         print("没有保存或记录密码。请检查 macOS 的密码策略及 FileVault 状态。")
@@ -251,15 +255,15 @@ def find_share_record(record_name: str, path: str) -> bool:
         keys = {str(key).casefold(): value for key, value in record.items()}
         if str(keys.get("name", "")) == record_name and os.path.realpath(str(keys.get("path", ""))) == os.path.realpath(path):
             return True
-    # Text output fallback: require both record name and exact path on separate
-    # fields, rather than deleting or editing an uncertain share point.
-    name_match = re.search(r"^\s*name:\s*(.*?)\s*$", raw, re.M)
-    path_match = re.search(r"^\s*path:\s*(.*?)\s*$", raw, re.M)
-    return bool(
-        name_match and path_match
-        and name_match.group(1) == record_name
-        and os.path.realpath(path_match.group(1)) == os.path.realpath(path)
-    )
+    # Text output fallback: parse each share record block independently.
+    blocks = re.split(r"(?=^\\s*name:\\s*)", raw, flags=re.M)
+    for block in blocks:
+        name_match = re.search(r"^\\s*name:\\s*(.*?)\\s*$", block, re.M)
+        path_match = re.search(r"^\\s*path:\\s*(.*?)\\s*$", block, re.M)
+        if (name_match and path_match and name_match.group(1) == record_name
+                and os.path.realpath(path_match.group(1)) == os.path.realpath(path)):
+            return True
+    return False
 
 
 def get_lan_addresses() -> list[tuple[str, str]]:
