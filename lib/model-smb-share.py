@@ -223,43 +223,18 @@ def ensure_smb_service() -> bool:
 
 
 def list_share_records() -> tuple[list[dict[str, Any]], str]:
-    result = sudo_run([SHARING, "-l", "-f", "json"])
-    if result.returncode:
-        result = sudo_run([SHARING, "-l"])
-    raw = result.stdout or ""
-    try:
-        data = json.loads(raw)
-    except ValueError:
-        return [], raw
-
-    records: list[dict[str, Any]] = []
-
-    def walk(value: Any) -> None:
-        if isinstance(value, dict):
-            lowered = {str(key).casefold(): item for key, item in value.items()}
-            if "path" in lowered and ("name" in lowered or "smb" in lowered):
-                records.append(value)
-            for item in value.values():
-                walk(item)
-        elif isinstance(value, list):
-            for item in value:
-                walk(item)
-
-    walk(data)
-    return records, raw
+    # The human-readable format is stable across macOS releases; the JSON
+    # schema is not documented and has changed between system versions.
+    result = sudo_run([SHARING, "-l"])
+    return [], result.stdout or ""
 
 
 def find_share_record(record_name: str, path: str) -> bool:
-    records, raw = list_share_records()
-    for record in records:
-        keys = {str(key).casefold(): value for key, value in record.items()}
-        if str(keys.get("name", "")) == record_name and os.path.realpath(str(keys.get("path", ""))) == os.path.realpath(path):
-            return True
-    # Text output fallback: parse each share record block independently.
-    blocks = re.split(r"(?=^\\s*name:\\s*)", raw, flags=re.M)
+    _, raw = list_share_records()
+    blocks = re.split(r"(?=^\s*name:\s*)", raw, flags=re.M)
     for block in blocks:
-        name_match = re.search(r"^\\s*name:\\s*(.*?)\\s*$", block, re.M)
-        path_match = re.search(r"^\\s*path:\\s*(.*?)\\s*$", block, re.M)
+        name_match = re.search(r"^\s*name:\s*(.*?)\s*$", block, re.M)
+        path_match = re.search(r"^\s*path:\s*(.*?)\s*$", block, re.M)
         if (name_match and path_match and name_match.group(1) == record_name
                 and os.path.realpath(path_match.group(1)) == os.path.realpath(path)):
             return True
@@ -314,14 +289,20 @@ def create_or_update_share(repository: Path, share_name: str, read_only: bool) -
             print("请先关闭旧共享，再重新开启，避免覆盖或删除其他共享。")
             return False
 
+    _, listing = list_share_records()
+    record_blocks = re.split(r"(?=^\s*name:\s*)", listing, flags=re.M)
+    for block in record_blocks:
+        name_match = re.search(r"^\s*name:\s*(.*?)\s*$", block, re.M)
+        path_match = re.search(r"^\s*path:\s*(.*?)\s*$", block, re.M)
+        if name_match and name_match.group(1) == record_name:
+            if not path_match or os.path.realpath(path_match.group(1)) != str(repository):
+                print(f"共享记录名称 {record_name!r} 已被其他目录占用；为避免修改其他共享，操作已停止。")
+                return False
+
     args = [SHARING]
     if find_share_record(record_name, str(repository)):
         args.extend(["-e", record_name])
     else:
-        # Never reuse a record name owned by another folder.
-        _, listing = list_share_records()
-        if re.search(rf"^\s*name:\s*{re.escape(record_name)}\s*$", listing, re.M):
-            record_name = RECORD_PREFIX + "-" + str(os.getuid())
         args.extend(["-a", str(repository)])
 
     args.extend([
