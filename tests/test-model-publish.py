@@ -38,6 +38,17 @@ class ModelPublishTests(unittest.TestCase):
             )
             self.assertTrue(all(len(target["files"]) == 2 for target in targets))
 
+    def test_quantization_folder_supplies_missing_gguf_identity(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "Qwen4-35B-A3B-GGUF" / "UD-Q8_K_XL"
+            root.mkdir(parents=True)
+            (root / "model-00001-of-00002.gguf").write_bytes(b"weights")
+            (root / "model-00002-of-00002.gguf").write_bytes(b"weights")
+            targets = model_publish.scan_targets(root.parent)
+            self.assertEqual(len(targets), 1)
+            self.assertEqual(targets[0]["model_name"], "Qwen4-35B-A3B")
+            self.assertEqual(targets[0]["variant"], "UD-Q8_K_XL")
+
     def test_scan_detects_mlx_directory(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "Example-MLX"
