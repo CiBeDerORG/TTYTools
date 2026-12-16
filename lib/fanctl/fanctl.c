@@ -605,7 +605,7 @@ static int resolve_mode(const fan_t *f, int mode, bool verbose) {
  *
  *   floor  raise F0Mn and leave the SMC's algorithm in charge above it. Safe,
  *          but F0Mn is read-only on some machines, so it is not always an option.
- *   force  F0Md=1 pins the fan at F0Tg. F0Tg is only an input while F0Md is 1;
+ *   force  F<N>Md/F<N>md=1 pins the fan at F<N>Tg. F<N>Tg is only an input while manual mode is 1;
  *          in auto mode it is the SMC's own output and writing it does nothing,
  *          so the mode flag has to land first.
  *
@@ -795,8 +795,8 @@ static int run_daemon(const char *conf) {
                 fanset_release(&fans, &cfg);
                 cfg.mode = MODE_UNAVAILABLE;
                 applied = -1;
-                sleep_sec(cfg.poll);
-                continue;
+                g_stop = 1;
+                break;
             }
             nc.max_rpm = fmin(nc.max_rpm, cfg.max_rpm);
             bool resensor = strcmp(nc.sensors, cfg.sensors) != 0;
