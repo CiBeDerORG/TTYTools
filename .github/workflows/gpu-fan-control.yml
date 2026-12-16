@@ -15,9 +15,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Check shell syntax
-        run: bash -n ttytools lib/gpu-fan-control.sh tests/test-gpu-fan-control.sh
+        run: bash -n ttytools start-splash.sh lib/gpu-fan-control.sh lib/model-publish.sh tests/test-gpu-fan-control.sh
       - name: Test curve configuration
         run: bash tests/test-gpu-fan-control.sh
+      - name: Test model publishing helpers
+        run: |
+          python3 -m py_compile lib/model-publish.py tests/test-model-publish.py
+          python3 tests/test-model-publish.py
       - name: Test AppleSMC fan mode key detection
         run: |
           cc -std=c11 -Wall -Wextra -Ilib/fanctl tests/test-fan-mode-key.c -o /tmp/test-fan-mode-key
