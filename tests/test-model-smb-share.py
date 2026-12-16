@@ -59,7 +59,7 @@ class ModelSmbShareTests(unittest.TestCase):
         completed = __import__("subprocess").CompletedProcess(
             args=[], returncode=0, stdout="SMB-NT: on\n", stderr=""
         )
-        with patch.object(smb, "run", return_value=completed):
+        with patch.object(smb, "PWPolicy", "/usr/bin/python3"), patch.object(smb, "run", return_value=completed):
             enabled, _ = smb.smb_hash_status("testuser")
         self.assertTrue(enabled)
 
