@@ -12,6 +12,7 @@
  */
 
 #include "smc.h"
+#include "fan_mode_key.h"
 
 #include <errno.h>
 #include <math.h>
@@ -209,14 +210,13 @@ typedef struct {
     double hw_max;   /* F<N>Mx as read at startup, 0 if implausible */
 } fan_t;
 
+static bool fan_mode_probe(const char *name, void *context) {
+    return skey_init((skey_t *)context, name);
+}
+
 static bool fan_mode_init(skey_t *mode, int idx) {
-    char k[5];
-    /* AppleSMC key names are case-sensitive. Some Apple Silicon firmware uses
-     * F<N>md (lowercase d); other Macs expose F<N>Md (uppercase D). */
-    snprintf(k, sizeof k, "F%dmd", idx);
-    if (skey_init(mode, k)) return true;
-    snprintf(k, sizeof k, "F%dMd", idx);
-    return skey_init(mode, k);
+    char selected[5];
+    return fan_mode_key_select(idx, fan_mode_probe, mode, selected);
 }
 
 static bool fan_init(fan_t *f, int idx) {
