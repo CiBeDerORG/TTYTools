@@ -415,6 +415,7 @@ ttytools_fan_edit_curve() {
   printf "  留空保留当前值；温度升高时目标转速不能降低。\n\n"
 
   local unit_choice unit unit_label
+  ttytools_fan_refresh_status_panel "$max_rpm" "待选择"
   while true; do
     read -r -p "输入方式：1 百分比  2 目标转速 RPM [1]：" unit_choice
     case "${unit_choice:-1}" in
