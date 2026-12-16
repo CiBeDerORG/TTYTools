@@ -183,9 +183,10 @@ def initialize_smb_user_auth() -> bool:
         return False
 
     after, after_detail = smb_hash_status(username)
-    if after is False:
-        print("密码命令已执行，但系统仍未报告 SMB-NT 已启用。")
+    if after is not True:
+        print("密码命令已执行，但系统无法确认 SMB-NT 已启用。")
         print(after_detail)
+        sudo_run([PWPolicy, "-u", username, "-sethashtypes", "SMB-NT", "off"])
         return False
 
     sacl_ok, sacl_message = add_user_to_smb_sacl(username)
@@ -229,8 +230,7 @@ def list_share_records() -> tuple[list[dict[str, Any]], str]:
     return [], result.stdout or ""
 
 
-def find_share_record(record_name: str, path: str) -> bool:
-    _, raw = list_share_records()
+def share_text_has_record(raw: str, record_name: str, path: str) -> bool:
     blocks = re.split(r"(?=^\s*name:\s*)", raw, flags=re.M)
     for block in blocks:
         name_match = re.search(r"^\s*name:\s*(.*?)\s*$", block, re.M)
@@ -239,6 +239,11 @@ def find_share_record(record_name: str, path: str) -> bool:
                 and os.path.realpath(path_match.group(1)) == os.path.realpath(path)):
             return True
     return False
+
+
+def find_share_record(record_name: str, path: str) -> bool:
+    _, raw = list_share_records()
+    return share_text_has_record(raw, record_name, path)
 
 
 def get_lan_addresses() -> list[tuple[str, str]]:
