@@ -1250,7 +1250,7 @@ static int cmd_status(const char *conf) {
     /* Mark the step the fan is actually on, not the one this instant's
      * temperature would pick. The daemon decides from a smoothed average, so
      * recomputing here from a single raw sample disagrees with reality often
-     * enough to look like a bug. When we have handed control back (F0Md=0) the
+     * enough to look like a bug. When we have handed control back (mode=0) the
      * fan is on the base step by definition. */
     int lvl = 0;
     if (md != 0) {
