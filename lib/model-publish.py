@@ -1,0 +1,648 @@
+#!/usr/bin/env python3
+"""TTYTools model publishing and Splash model-repository manager."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+CONFIG_DIR = Path.home() / ".config" / "ttytools"
+REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
+APP_SUPPORT = Path.home() / "Library" / "Application Support" / "Splash"
+PRUNE_DIRS = {
+    ".git", ".cache", ".locks", "blobs", "refs", "datasets",
+    "__pycache__", "draft", "drafts", "mtp", "dflash", "hub",
+}
+GGUF_QUANT = re.compile(
+    r"-(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)$",
+    re.IGNORECASE,
+)
+GGUF_SHARD = re.compile(r"-\d{5}-of-\d{5}$", re.IGNORECASE)
+QUANT_FOLDER = re.compile(r"(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)", re.IGNORECASE)
+SHARD_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
+
+
+def splash_data_dir() -> Path:
+    configured = os.environ.get("SPLASH_DATA_DIR", "").strip()
+    if not configured:
+        return APP_SUPPORT
+    path = Path(os.path.expanduser(configured))
+    if not path.is_absolute():
+        raise ValueError("SPLASH_DATA_DIR 必须是绝对路径：" + configured)
+    return path
+
+
+def splash_models_dir() -> Path:
+    return splash_data_dir() / "models"
+
+
+def managed_models_dir() -> Path:
+    return splash_models_dir() / "TTYTools"
+
+
+def normalize_name(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", value.casefold())
+
+
+def is_main_gguf(filename: str) -> bool:
+    name = filename.casefold()
+    return name.endswith(".gguf") and not any(
+        marker in name for marker in ("mmproj", "dflash", "draft", "mtp")
+    )
+
+
+def gguf_identity(filename: str) -> tuple[str, str | None]:
+    stem = Path(filename).stem
+    stem = GGUF_SHARD.sub("", stem)
+    match = GGUF_QUANT.search(stem)
+    model_name = stem[:match.start()] if match else stem
+    model_name = re.sub(r"-GGUF$", "", model_name, flags=re.IGNORECASE)
+    return model_name or stem or "GGUF 模型", match.group(1).upper() if match else None
+
+
+def _mlx_name(directory: Path) -> str:
+    try:
+        config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return directory.name
+    for key in ("_name_or_path", "name_or_path", "model_name"):
+        value = config.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.rstrip("/").split("/")[-1]
+    return directory.name
+
+
+def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
+    """Find local GGUF/MLX targets. Split GGUF shards count as one target."""
+    root = root.expanduser()
+    if root.is_file():
+        if not is_main_gguf(root.name):
+            return []
+        model_name, variant = gguf_identity(root.name)
+        return [{
+            "path": str(root), "model_name": model_name, "variant": variant,
+            "kind": "GGUF", "files": [str(root)], "label": _target_label(model_name, variant, root),
+        }]
+    if not root.is_dir():
+        return []
+
+    targets: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for current, dirs, files in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        try:
+            depth = len(current_path.relative_to(root).parts)
+        except ValueError:
+            dirs[:] = []
+            continue
+        if depth > max_depth:
+            dirs[:] = []
+            continue
+        dirs[:] = sorted(
+            name for name in dirs
+            if name.casefold() not in PRUNE_DIRS
+            and not (current_path / name).is_symlink()
+        )
+
+        safetensors = sorted(
+            name for name in files
+            if name.casefold().endswith(".safetensors")
+            and (current_path / name).is_file()
+        )
+        if "config.json" in files and safetensors:
+            target_path = str(current_path)
+            if target_path not in seen:
+                model_name = _mlx_name(current_path)
+                targets.append({
+                    "path": target_path, "model_name": model_name, "variant": None,
+                    "kind": "MLX", "files": [str(current_path / name) for name in safetensors],
+                    "label": f"{model_name} [MLX · {current_path.name}]",
+                })
+                seen.add(target_path)
+            dirs[:] = []
+            continue
+
+        ggufs = sorted(
+            name for name in files
+            if is_main_gguf(name) and (current_path / name).is_file()
+        )
+        groups: dict[tuple[str, str | None], list[str]] = {}
+        for filename in ggufs:
+            groups.setdefault(gguf_identity(filename), []).append(filename)
+        for (model_name, variant), names in sorted(
+            groups.items(), key=lambda item: (item[0][0].casefold(), item[0][1] or "")
+        ):
+            folder_variant = QUANT_FOLDER.fullmatch(current_path.name)
+            if variant is None and folder_variant and current_path.parent.name.casefold().endswith("-gguf"):
+                model_name = current_path.parent.name[:-5]
+                variant = folder_variant.group(1).upper()
+            if len(groups) == 1:
+                target_path = str(current_path)
+            else:
+                # Splash accepts any shard file as --model-dir; choosing the first
+                # shard avoids ambiguously selecting several quantizations at once.
+                first = next(
+                    (n for n in names if SHARD_PART.search(n) and SHARD_PART.search(n).group(1) == "00001"),
+                    names[0],
+                )
+                target_path = str(current_path / first)
+            if target_path in seen:
+                continue
+            targets.append({
+                "path": target_path, "model_name": model_name, "variant": variant,
+                "kind": "GGUF", "files": [str(current_path / name) for name in names],
+                "label": _target_label(model_name, variant, current_path),
+            })
+            seen.add(target_path)
+    return targets
+
+
+def _target_label(model_name: str, variant: str | None, path: Path) -> str:
+    suffix = f" · {variant}" if variant else ""
+    return f"{model_name} [GGUF{suffix} · {path.name}]"
+
+
+def model_directories(repository: Path) -> list[Path]:
+    if not repository.is_dir():
+        return []
+    return sorted(
+        (entry for entry in repository.iterdir()
+         if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")),
+        key=lambda path: path.name.casefold(),
+    )
+
+
+def repository_path() -> Path | None:
+    try:
+        value = REPOSITORY_CONFIG.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not value:
+        return None
+    return Path(os.path.expanduser(value))
+
+
+def save_repository_path(path: Path) -> None:
+    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    REPOSITORY_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
+    os.chmod(REPOSITORY_CONFIG, 0o600)
+
+
+def ask_path() -> Path | None:
+    while True:
+        raw = input("输入外置模型仓库文件夹路径（回车取消）：").strip()
+        if not raw:
+            return None
+        path = Path(os.path.expandvars(os.path.expanduser(raw))).resolve()
+        if path.is_dir():
+            if not str(path).startswith("/Volumes/"):
+                print("提示：该路径不在 /Volumes 下，请确认它确实位于外置磁盘。")
+                if input("仍然使用该路径？[y/N]：").strip().casefold() not in ("y", "yes"):
+                    continue
+            save_repository_path(path)
+            print(f"模型仓库已保存：{path}")
+            return path
+        print("目录不存在或当前无法访问，请确认外置磁盘已挂载。")
+
+
+def show_repo_models(repository: Path) -> list[Path]:
+    folders = model_directories(repository)
+    if not folders:
+        print("仓库为空，或没有可访问的模型文件夹。")
+        return folders
+    print(f"模型仓库：{repository}")
+    for index, folder in enumerate(folders, 1):
+        targets = scan_targets(folder)
+        state = f"{len(targets)} 个可发布模型项" if targets else "未识别到 GGUF/MLX 模型文件"
+        print(f"  {index:2d}. {folder.name}  [{state}]")
+    return folders
+
+
+def select_number(items: list[Any], prompt: str, label) -> Any | None:
+    while True:
+        value = input(prompt).strip()
+        if value in ("0", "q", "Q", ""):
+            return None
+        if value.isdigit() and 1 <= int(value) <= len(items):
+            return items[int(value) - 1]
+        print(f"请输入 1–{len(items)}，或输入 0 返回。")
+
+
+def select_target(targets: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if not targets:
+        print("没有找到 Splash 可启动的 GGUF 或 MLX 模型文件。")
+        return None
+    if len(targets) == 1:
+        print("检测到唯一模型项：" + targets[0]["label"])
+        return targets[0]
+    print("\n检测到多个模型/量化版本：")
+    for index, target in enumerate(targets, 1):
+        print(f"  {index:2d}. {target['label']}")
+        print(f"      {target['path']}")
+    return select_number(targets, "选择要发布的模型项（0 返回）：", lambda x: x["label"])
+
+
+def find_internal_targets(model_name: str) -> list[dict[str, Any]]:
+    root = splash_models_dir()
+    if not root.is_dir():
+        return []
+    matches: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    # Check the TTYTools-managed location and a same-named direct Splash folder
+    # first, then inspect Splash's resolved target cache for matching GGUF names.
+    preferred = [managed_models_dir() / model_name, root / model_name]
+    for candidate in preferred:
+        for target in scan_targets(candidate):
+            key = os.path.realpath(target["path"])
+            if key not in seen:
+                target["source"] = "Splash 内置模型目录"
+                matches.append(target)
+                seen.add(key)
+
+    for target in scan_targets(root, max_depth=12):
+        if normalize_name(target["model_name"]) != normalize_name(model_name):
+            continue
+        key = os.path.realpath(target["path"])
+        if key not in seen:
+            target["source"] = "Splash 内置模型目录"
+            matches.append(target)
+            seen.add(key)
+    return matches
+
+
+def validate_copy_source(source: Path) -> None:
+    root = source.resolve()
+    for current, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs:
+            if (Path(current) / name).is_symlink():
+                raise ValueError(f"模型目录包含目录符号链接，拒绝复制：{Path(current) / name}")
+        for name in files:
+            path = Path(current) / name
+            if not path.is_symlink():
+                continue
+            resolved = path.resolve()
+            if not resolved.is_file() or os.path.commonpath((str(root), str(resolved))) != str(root):
+                raise ValueError(f"模型文件符号链接指向仓库外部或无效位置：{path}")
+
+
+def folder_size(path: Path) -> int:
+    total = 0
+    for current, dirs, files in os.walk(path, followlinks=False):
+        dirs[:] = [name for name in dirs if not (Path(current) / name).is_symlink()]
+        for name in files:
+            try:
+                total += (Path(current) / name).stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def human_size(size: int) -> str:
+    value = float(size)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if value < 1024 or unit == "TB":
+            return f"{value:.1f} {unit}" if unit != "B" else f"{int(value)} B"
+        value /= 1024
+    return f"{value:.1f} TB"
+
+
+def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
+    destination_root = managed_models_dir()
+    destination_root.mkdir(parents=True, exist_ok=True)
+    destination = destination_root / model_name
+    if destination.exists():
+        if scan_targets(destination):
+            print(f"Splash 内置目录已存在该模型：{destination}")
+            return destination
+        print(f"目标目录已存在但未识别到有效模型，为避免覆盖数据已停止：{destination}")
+        return None
+
+    try:
+        validate_copy_source(source)
+    except (OSError, ValueError) as exc:
+        print(f"源模型目录无法安全复制：{exc}")
+        return None
+    size = folder_size(source)
+    free = shutil.disk_usage(destination_root).free
+    if size <= 0:
+        print("源模型目录为空，取消复制。")
+        return None
+    if free < size * 1.05:
+        print(f"内置盘空间不足：需要约 {human_size(size)}，可用 {human_size(free)}。")
+        return None
+
+    staging = destination_root / f".incoming-{model_name}-{os.getpid()}-{time.time_ns()}"
+    print(f"\n复制模型：{source}")
+    print(f"目标位置：{destination}")
+    print(f"模型大小：{human_size(size)} · 可用空间：{human_size(free)}")
+    print("复制过程中请勿拔出外置硬盘。")
+    try:
+        staging.mkdir()
+        rsync = shutil.which("rsync")
+        if rsync:
+            result = subprocess.run(
+                [rsync, "-aL", "--human-readable", "--progress", "--stats",
+                 "--", str(source) + "/", str(staging) + "/"],
+                check=False,
+            )
+            if result.returncode != 0:
+                raise RuntimeError(f"rsync 复制失败，状态码 {result.returncode}")
+        else:
+            shutil.rmtree(staging)
+            shutil.copytree(source, staging, symlinks=False)
+        copied_targets = scan_targets(staging)
+        source_targets = scan_targets(source)
+        copied_size = folder_size(staging)
+        if copied_size != size:
+            raise RuntimeError(
+                f"复制后文件大小不一致：源 {human_size(size)}，目标 {human_size(copied_size)}"
+            )
+        if not copied_targets or len(copied_targets) != len(source_targets):
+            raise RuntimeError(
+                f"复制后模型检查不一致：源 {len(source_targets)} 项，目标 {len(copied_targets)} 项"
+            )
+        if destination.exists():
+            raise RuntimeError("复制期间目标目录被其他进程创建，未覆盖现有目录")
+        os.rename(staging, destination)
+        print("模型复制完成并通过目录检查。")
+        return destination
+    except Exception as exc:
+        if staging.exists():
+            shutil.rmtree(staging, ignore_errors=True)
+        print(f"模型复制失败：{exc}")
+        print("外置仓库中的原始模型未被修改。")
+        return None
+
+
+def launch_model(target: dict[str, Any], launcher: Path) -> None:
+    if not launcher.is_file():
+        print(f"找不到 Splash 启动脚本：{launcher}")
+        return
+    print("\n启动方式：")
+    print("  1. 交互启动（重新选择 GPU 内存、API Key、端口等）")
+    print("  2. 默认启动（使用上次保存的配置）")
+    choice = input("请选择 [1/2，0 返回]：").strip()
+    if choice == "0" or not choice:
+        return
+    if choice not in ("1", "2"):
+        print("无效选项。")
+        return
+    command = ["bash", str(launcher), "--model-dir", target["path"]]
+    if choice == "2":
+        command.append("-y")
+    print("\n执行：" + " ".join(command))
+    result = subprocess.run(command, cwd=str(launcher.parent), check=False)
+    if result.returncode:
+        print(f"start-splash.sh 退出，状态码：{result.returncode}")
+
+
+def publish_model(launcher: Path) -> None:
+    repository = repository_path()
+    if repository is None or not repository.is_dir():
+        print("尚未设置有效的模型仓库，请先进入「模型仓库」设置路径。")
+        return
+    folders = show_repo_models(repository)
+    selectable = [folder for folder in folders if scan_targets(folder)]
+    if not selectable:
+        return
+    folder = select_number(selectable, "\n选择要发布的模型（0 返回）：", lambda x: x.name)
+    if folder is None:
+        return
+
+    model_name = folder.name
+    print(f"\n正在 Splash 内置模型目录中查找：{model_name}")
+    internal = find_internal_targets(model_name)
+    if internal:
+        print(f"已找到 {len(internal)} 个匹配的内置模型项，不需要复制。")
+        target = select_target(internal)
+    else:
+        print("内置目录中没有找到该模型，准备复制整个仓库模型文件夹。")
+        copied = copy_model_to_splash(folder, model_name)
+        if copied is None:
+            return
+        targets = scan_targets(copied)
+        target = select_target(targets)
+    if target is not None:
+        print(f"\n已选择：{target['label']}")
+        print(f"模型路径：{target['path']}")
+        launch_model(target, launcher)
+
+
+def process_uses_path(path: Path) -> bool:
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,command="],
+            capture_output=True, text=True, check=False,
+        )
+    except OSError:
+        return False
+    needle = str(path)
+    return any(needle in line and "ps -axo" not in line for line in result.stdout.splitlines())
+
+
+def uninstall_model() -> None:
+    root = managed_models_dir()
+    folders = model_directories(root)
+    if not folders:
+        print("TTYTools 管理的 Splash 内置模型目录为空。")
+        print(f"目录：{root}")
+        return
+    print(f"仅显示 TTYTools 管理的模型（不会删除 Splash 自己的缓存）：{root}")
+    for index, folder in enumerate(folders, 1):
+        print(f"  {index:2d}. {folder.name}  {human_size(folder_size(folder))}")
+    folder = select_number(folders, "选择要卸载的模型（0 返回）：", lambda x: x.name)
+    if folder is None:
+        return
+    if folder.is_symlink() or folder.parent.resolve() != root.resolve():
+        print("安全检查失败：拒绝删除管理目录以外的路径。")
+        return
+    if process_uses_path(folder):
+        print("检测到 Splash 进程命令行仍引用该模型路径，请先停止对应服务。")
+        return
+    print(f"即将删除：{folder}")
+    print(f"释放空间：约 {human_size(folder_size(folder))}")
+    confirm = input(f"输入模型名称「{folder.name}」确认删除：")
+    if confirm != folder.name:
+        print("名称不匹配，已取消。")
+        return
+    shutil.rmtree(folder)
+    print("模型已从 Splash 内置盘删除；外置仓库中的原始模型不会受影响。")
+
+
+def check_model_folder(folder: Path) -> list[str]:
+    issues: list[str] = []
+    targets = scan_targets(folder)
+    if not targets:
+        issues.append("未识别到 GGUF 或 MLX 模型")
+    for current, dirs, files in os.walk(folder, followlinks=False):
+        dirs[:] = [name for name in dirs if name.casefold() not in PRUNE_DIRS]
+        for name in files:
+            path = Path(current) / name
+            try:
+                if path.is_file() and path.stat().st_size == 0:
+                    issues.append(f"空文件：{path.relative_to(folder)}")
+            except OSError as exc:
+                issues.append(f"无法读取：{path.relative_to(folder)} ({exc})")
+        for name in files:
+            match = SHARD_PART.search(name)
+            if not match:
+                continue
+            prefix = name[:match.start()]
+            expected = int(match.group(2))
+            present = {
+                int(m.group(1))
+                for candidate in files
+                if candidate.startswith(prefix)
+                and (m := SHARD_PART.search(candidate))
+                and int(m.group(2)) == expected
+            }
+            missing = sorted(set(range(1, expected + 1)) - present)
+            if missing:
+                issues.append(
+                    f"GGUF 分片不完整：{Path(current).relative_to(folder) / prefix} "
+                    f"缺少 {', '.join(f'{number:05d}' for number in missing)}"
+                )
+        if "model.safetensors.index.json" in files:
+            index_path = Path(current) / "model.safetensors.index.json"
+            try:
+                index = json.loads(index_path.read_text(encoding="utf-8"))
+                weight_map = index.get("weight_map", {})
+                missing = sorted({
+                    filename for filename in weight_map.values()
+                    if not (Path(current) / filename).is_file()
+                })
+                if missing:
+                    issues.append("Safetensors 缺少分片：" + ", ".join(missing[:8]))
+            except (OSError, ValueError):
+                issues.append(f"索引文件无法解析：{index_path.relative_to(folder)}")
+    return issues
+
+
+def model_repository_menu() -> None:
+    while True:
+        repository = repository_path()
+        print("\n========== 模型仓库 ==========")
+        print(f"当前仓库：{repository if repository else '未设置'}")
+        print("  1. 设置 / 更换模型仓库")
+        print("  2. 查看仓库模型")
+        print("  3. 检查模型文件完整性")
+        print("  0. 返回")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return
+        if choice == "1":
+            ask_path()
+        elif choice == "2":
+            if repository and repository.is_dir():
+                show_repo_models(repository)
+            else:
+                print("请先设置有效的模型仓库。")
+        elif choice == "3":
+            if not repository or not repository.is_dir():
+                print("请先设置有效的模型仓库。")
+                continue
+            folders = model_directories(repository)
+            if not folders:
+                print("仓库中没有模型文件夹。")
+                continue
+            for folder in folders:
+                issues = check_model_folder(folder)
+                if issues:
+                    print(f"\n[异常] {folder.name}")
+                    for issue in issues:
+                        print("  - " + issue)
+                else:
+                    print(f"[正常] {folder.name} · {len(scan_targets(folder))} 个模型项")
+        else:
+            print("无效选项。")
+
+
+def upgrade_splash() -> None:
+    brew = shutil.which("brew")
+    if not brew:
+        print("未检测到 Homebrew。")
+        print("如果使用 Splash.app，请在应用菜单中选择 Splash → Check for Updates…")
+        print("CLI 安装说明：brew install incoai/tap/splash")
+        return
+
+    formula = subprocess.run([brew, "list", "--formula", "splash"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    cask = subprocess.run([brew, "list", "--cask", "splash-app"],
+                          stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+    if not formula and not cask:
+        print("Homebrew 未管理 Splash CLI 或 Splash.app。")
+        print("请在 Splash.app 中选择 Splash → Check for Updates…，或检查你的安装来源。")
+        return
+
+    print("正在更新 Homebrew 软件源……")
+    if subprocess.run([brew, "update"], check=False).returncode:
+        print("brew update 失败，已停止升级。")
+        return
+    if formula:
+        print("\n正在升级 Splash CLI……")
+        if subprocess.run([brew, "upgrade", "splash"], check=False).returncode:
+            print("Splash CLI 升级失败。")
+            return
+    if cask:
+        print("\n正在升级 Splash.app……")
+        if subprocess.run([brew, "upgrade", "--cask", "splash-app"], check=False).returncode:
+            print("Splash.app 升级失败。")
+            return
+    splash = shutil.which("splash")
+    if splash:
+        subprocess.run([splash, "--version"], check=False)
+    print("Splash 升级流程完成。")
+
+
+def main() -> int:
+    if sys.platform != "darwin":
+        print("模型发布功能目前仅支持 macOS。")
+        return 1
+    launcher = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else Path("start-splash.sh").resolve()
+    try:
+        models_dir = splash_models_dir()
+    except ValueError as exc:
+        print("Splash 模型目录配置错误：" + str(exc))
+        return 1
+
+    while True:
+        print("\n========================================")
+        print("          TTYTools · 模型发布")
+        print("========================================")
+        print("Splash 内置模型目录：" + str(models_dir))
+        repository = repository_path()
+        print("外置模型仓库：" + (str(repository) if repository else "未设置"))
+        print("\n  1. 升级 Splash")
+        print("  2. 发布模型")
+        print("  3. 卸载模型")
+        print("  4. 模型仓库")
+        print("  0. 返回主菜单")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return 0
+        if choice == "1":
+            upgrade_splash()
+        elif choice == "2":
+            publish_model(launcher)
+        elif choice == "3":
+            uninstall_model()
+        elif choice == "4":
+            model_repository_menu()
+        else:
+            print("无效选项，请输入 0–4。")
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except KeyboardInterrupt:
+        print("\n已取消。")
+        raise SystemExit(130)

@@ -14,6 +14,7 @@ USE_APP_KEY=0
 ACTION=start
 CLI_PORT=""
 CLI_GPU_MEMORY=""
+CLI_MODEL_DIR=""
 FOREGROUND=0
 IMAGE_MODE=""
 PROJECTOR_PATH=""
@@ -38,6 +39,7 @@ usage() {
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
+  --model-dir PATH           直接使用指定的本地 GGUF/MLX 模型路径，跳过模型选择
 
 首次使用请先交互运行一次，选择模型。之后可直接使用 -y。
 图片识别默认开启，交互时直接回车或使用 -y 都采用这个默认值。
@@ -66,6 +68,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       PROJECTOR_PATH="$2"
+      shift
+      ;;
+    --model-dir)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        echo '--model-dir 需要一个本地模型文件或目录路径。' >&2
+        exit 2
+      fi
+      CLI_MODEL_DIR="$2"
       shift
       ;;
     status|--status|stop|--stop)
@@ -351,7 +361,7 @@ if [[ "$MEMORY_GB" -eq 24 ]]; then
 fi
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
-python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" <<'PY'
+python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
 import json
 import os
 import plistlib
@@ -379,7 +389,7 @@ def prompt_input(prompt=""):
     return line.rstrip("\r\n")
 
 
-last_model, last_model_dir, auto_text, output_path, image_mode, projector_path = sys.argv[1:7]
+last_model, last_model_dir, auto_text, output_path, image_mode, projector_path, cli_model_dir = sys.argv[1:8]
 auto = auto_text == "1"
 
 
@@ -886,6 +896,16 @@ def hf_search():
 
 
 def main():
+    if cli_model_dir:
+        selected_path = os.path.abspath(os.path.expanduser(cli_model_dir))
+        if not os.path.exists(selected_path):
+            raise ValueError("指定的本地模型路径不存在：" + selected_path)
+        selected_model = local_id(selected_path)
+        print("已指定本地模型：" + selected_path)
+        print("API 模型名称：" + selected_model)
+        save(selected_model, selected_path)
+        return
+
     if auto:
         if not last_model:
             print("自动模式没有上次保存的模型。请先不带 -y 运行一次并选择模型。", file=sys.stderr)
