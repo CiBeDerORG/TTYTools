@@ -278,13 +278,28 @@ def find_internal_targets(model_name: str) -> list[dict[str, Any]]:
     return matches
 
 
+def validate_copy_source(source: Path) -> None:
+    root = source.resolve()
+    for current, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs:
+            if (Path(current) / name).is_symlink():
+                raise ValueError(f"模型目录包含目录符号链接，拒绝复制：{Path(current) / name}")
+        for name in files:
+            path = Path(current) / name
+            if not path.is_symlink():
+                continue
+            resolved = path.resolve()
+            if not resolved.is_file() or os.path.commonpath((str(root), str(resolved))) != str(root):
+                raise ValueError(f"模型文件符号链接指向仓库外部或无效位置：{path}")
+
+
 def folder_size(path: Path) -> int:
     total = 0
     for current, dirs, files in os.walk(path, followlinks=False):
         dirs[:] = [name for name in dirs if not (Path(current) / name).is_symlink()]
         for name in files:
             try:
-                total += (Path(current) / name).lstat().st_size
+                total += (Path(current) / name).stat().st_size
             except OSError:
                 pass
     return total
@@ -310,6 +325,11 @@ def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
         print(f"目标目录已存在但未识别到有效模型，为避免覆盖数据已停止：{destination}")
         return None
 
+    try:
+        validate_copy_source(source)
+    except (OSError, ValueError) as exc:
+        print(f"源模型目录无法安全复制：{exc}")
+        return None
     size = folder_size(source)
     free = shutil.disk_usage(destination_root).free
     if size <= 0:
@@ -329,7 +349,7 @@ def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
         rsync = shutil.which("rsync")
         if rsync:
             result = subprocess.run(
-                [rsync, "-a", "--human-readable", "--progress", "--stats",
+                [rsync, "-aL", "--human-readable", "--progress", "--stats",
                  "--", str(source) + "/", str(staging) + "/"],
                 check=False,
             )
@@ -337,7 +357,7 @@ def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
                 raise RuntimeError(f"rsync 复制失败，状态码 {result.returncode}")
         else:
             shutil.rmtree(staging)
-            shutil.copytree(source, staging, symlinks=True)
+            shutil.copytree(source, staging, symlinks=False)
         copied_targets = scan_targets(staging)
         source_targets = scan_targets(source)
         copied_size = folder_size(staging)
