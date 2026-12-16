@@ -1236,11 +1236,15 @@ static int cmd_status(const char *conf) {
         }
         printf("limits    min %.0f rpm\n", mn);
     }
-    printf("smc mode  %s\n", md != 0
-           ? "forced (F0Md=1) - fan pinned at target"
-           : "auto (F0Md=0) - SMC's own thermostat");
+    if (f0->has_mode)
+        printf("smc mode  %s (%s=%.0f)\n",
+               md != 0 ? "manual - fan pinned at target" : "auto - SMC's own thermostat",
+               f0->mode.name, md);
+    else
+        printf("smc mode  unavailable (no F%dmd/F%dMd key)\n", f0->idx, f0->idx);
     printf("fanctl    %s mode%s\n",
-           cfg.mode == MODE_FORCE ? "force" : "floor",
+           cfg.mode == MODE_FORCE ? "force" :
+           cfg.mode == MODE_FLOOR ? "floor" : "unsupported",
            (cfg.mode == MODE_FORCE && md == 0)
                ? ", base step - control handed back to the SMC" : "");
 
@@ -1329,8 +1333,11 @@ static int status_json(const char *conf) {
     }
     printf("]");
     printf(",\"min_rpm\":%.0f,\"max_rpm\":%.0f", mn, mx);
-    printf(",\"forced\":%s", md != 0 ? "true" : "false");
-    printf(",\"mode\":\"%s\"", cfg.mode == MODE_FORCE ? "force" : "floor");
+    printf(",\"forced\":%s", f0->has_mode && md != 0 ? "true" : "false");
+    if (f0->has_mode) printf(",\"mode_key\":\"%s\"", f0->mode.name);
+    else printf(",\"mode_key\":null");
+    printf(",\"mode\":\"%s\"", cfg.mode == MODE_FORCE ? "force" :
+           cfg.mode == MODE_FLOOR ? "floor" : "unsupported");
     printf(",\"paused\":%s", paused ? "true" : "false");
     printf(",\"level\":%d", lvl);
     printf(",\"up_delay\":%.0f,\"down_delay\":%.0f", cfg.up_delay, cfg.down_delay);
@@ -1505,7 +1512,7 @@ static int cmd_selftest(void) {
     printf("euid          %d%s\n", (int)geteuid(),
            geteuid() == 0 ? "" : "  <- not root, writes will fail");
     printf("keys          F0Ac F0Tg F0Mx%s%s\n",
-           fan.has_mode ? " F0Md" : "", fan.has_fmin ? " F0Mn" : "");
+           fan.has_mode ? fan.mode.name : "", fan.has_fmin ? " F0Mn" : "");
 
     double mn0 = 0, md0 = 0, tg0 = 0, ac0 = 0, mx = 4900;
     if (fan.has_fmin) skey_read(&fan.fmin, &mn0);
@@ -1513,16 +1520,16 @@ static int cmd_selftest(void) {
     skey_read(&fan.target, &tg0);
     skey_read(&fan.actual, &ac0);
     skey_read(&fan.fmax, &mx);
-    printf("before        F0Ac=%.0f F0Tg=%.0f F0Mn=%.0f F0Md=%.0f F0Mx=%.0f%s\n",
-           ac0, tg0, mn0, md0, mx,
-           md0 != 0 ? "   (F0Md=1: the fan is pinned, not on its own thermostat)" : "");
+    printf("before        F0Ac=%.0f F0Tg=%.0f F0Mn=%.0f %s=%.0f F0Mx=%.0f%s\n",
+           ac0, tg0, mn0, fan.has_mode ? fan.mode.name : "mode(n/a)", md0, mx,
+           md0 != 0 ? "   (manual mode: fan pinned at target)" : "");
 
     if (fan.has_mode) {
         double want_md = (md0 == 0) ? 1 : 0, back = 0;
         bool w = skey_write_confirm(&fan.mode, want_md, 2.0);
         skey_read(&fan.mode, &back);
-        printf("F0Md write    %s (wrote %.0f, reads %.0f)\n",
-               w ? "ok" : "FAILED", want_md, back);
+        printf("%s write    %s (wrote %.0f, reads %.0f)\n",
+               fan.mode.name, w ? "ok" : "FAILED", want_md, back);
         skey_write_confirm(&fan.mode, md0, 2.0);
     }
     if (fan.has_fmin)
@@ -1559,7 +1566,8 @@ static int cmd_selftest(void) {
     if (fan.has_fmin) skey_read(&fan.fmin, &r_mn);
     if (fan.has_mode) skey_read(&fan.mode, &r_md);
     skey_read(&fan.target, &r_tg);
-    printf("\nrestored      F0Mn=%.0f F0Md=%.0f F0Tg=%.0f\n", r_mn, r_md, r_tg);
+    printf("\nrestored      F0Mn=%.0f %s=%.0f F0Tg=%.0f\n",
+           r_mn, fan.has_mode ? fan.mode.name : "mode(n/a)", r_md, r_tg);
 
     if (fl == PR_WORKS)
         printf("recommend     mode = floor   (SMC keeps its own ceiling; safest)\n");
