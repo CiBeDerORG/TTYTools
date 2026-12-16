@@ -660,11 +660,16 @@ static bool fanset_apply(const fanset_t *fs, const cfg_t *c, double rpm, bool *w
 }
 
 static bool fan_release(const fan_t *f, const cfg_t *c) {
-    bool ok = true;
-    if (f->has_fmin && skey_writable(&f->fmin))
-        ok &= skey_write_confirm(&f->fmin, c->min_rpm, 2.0);
-    if (f->has_mode) ok &= skey_write_confirm(&f->mode, 0, 2.0);
-    return ok;
+    bool released = false;
+    if (f->has_fmin && skey_writable(&f->fmin)) {
+        if (!skey_write_confirm(&f->fmin, c->min_rpm, 2.0)) return false;
+        released = true;
+    }
+    if (f->has_mode) {
+        if (!skey_write_confirm(&f->mode, 0, 2.0)) return false;
+        released = true;
+    }
+    return released;
 }
 
 static bool fanset_release(const fanset_t *fs, const cfg_t *c) {
@@ -1511,8 +1516,9 @@ static int cmd_selftest(void) {
 
     printf("euid          %d%s\n", (int)geteuid(),
            geteuid() == 0 ? "" : "  <- not root, writes will fail");
-    printf("keys          F0Ac F0Tg F0Mx%s%s\n",
-           fan.has_mode ? fan.mode.name : "", fan.has_fmin ? " F0Mn" : "");
+    printf("keys          F0Ac F0Tg F0Mx%s%s%s\n",
+           fan.has_mode ? " " : "", fan.has_mode ? fan.mode.name : "",
+           fan.has_fmin ? " F0Mn" : "");
 
     double mn0 = 0, md0 = 0, tg0 = 0, ac0 = 0, mx = 4900;
     if (fan.has_fmin) skey_read(&fan.fmin, &mn0);
