@@ -51,6 +51,7 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 3. **Model publishing** — upgrade Splash, select a model from an external repository, select a quantization, reuse or copy it into the configurable local model library, then launch it through `start-splash.sh`; uninstall requires a matching intact repository copy.
 4. **Model downloading** — planned, not implemented yet.
 5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
+9. **Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink; restart the toolbox after a successful update. No forced reset or branch switching.
 0. **Exit**
 
 ## Model publishing
