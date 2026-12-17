@@ -1,0 +1,98 @@
+import hashlib
+import importlib.util
+import json
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
+import model_download_hf as hf
+import model_download_queue as queue
+
+
+def entry(name, data=b"weights"):
+    return {"rfilename": name, "size": len(data),
+            "lfs": {"sha256": hashlib.sha256(data).hexdigest()}}
+
+
+class ModelDownloadTest(unittest.TestCase):
+    def test_group_shards_and_quantizations(self):
+        files = [entry(f"UD-Q4_K_XL/model-0000{i}-of-00002.gguf") for i in (1, 2)]
+        files += [entry("model-Q8_0.gguf"), entry("mmproj-f16.gguf")]
+        groups = hf.groups("author/model", files)
+        self.assertEqual(set(groups), {"UD-Q4_K_XL", "Q8_0"})
+        self.assertEqual(len(groups["UD-Q4_K_XL"]), 3)
+        self.assertEqual(groups["UD-Q4_K_XL"][1]["name"], "model-00002-of-00002.gguf")
+
+    def test_missing_shards_not_offered(self):
+        self.assertEqual(hf.groups("author/model", [entry("model-Q4_K_M-00001-of-00002.gguf")]), {})
+
+    def test_duplicate_model_variants_not_silently_combined(self):
+        self.assertEqual(hf.groups("author/model", [entry("a-Q4_K_M.gguf"), entry("b-Q4_K_M.gguf")]), {})
+
+    def test_mlx_manifest(self):
+        group = hf.groups("author/model-4bit", [entry("config.json"), entry("model.safetensors"),
+                          entry("tokenizer.json")])
+        self.assertEqual(len(group["MLX-4bit"]), 3)
+
+    def test_path_validation(self):
+        for value in ("../model", "https://other.example/a/b", "/a/b"):
+            with self.assertRaises(ValueError):
+                hf.repo_id(value)
+        with self.assertRaises(ValueError):
+            hf.component("../escape")
+        self.assertEqual(hf.repo_id("https://huggingface.co/unsloth/model/tree/main"), "unsloth/model")
+
+    def test_size_and_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "model.gguf"
+            path.write_bytes(b"weights")
+            record = hf.manifest_file(entry(path.name), path.name)
+            self.assertTrue(hf.verify_file(path, record))
+            path.write_bytes(b"WRONG!!")
+            self.assertFalse(hf.verify_file(path, record))
+            self.assertTrue(hf.verify_file(path, record, hashes=False))
+
+    def test_queue_persists_requests_and_never_duplicates_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            root.mkdir()
+            state = Path(tmp) / "state"
+            identity = {"uuid": "test", "relative": "models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", state), patch.object(queue, "repository_identity", return_value=identity), patch.object(queue, "mounted_repository", return_value=root):
+                task_id = queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                self.assertEqual(task_id, queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL))
+                queue.request(task_id, "pause")
+                self.assertEqual(queue.get_task(task_id)["desired"], "pause")
+                queue.request(task_id, "run")
+                self.assertEqual(queue.get_task(task_id)["state"], "queued")
+                self.assertEqual(queue.target(root, queue.get_task(task_id)), root / "author/model/Q4_K_M")
+                self.assertEqual(len(queue.tasks()), 1)
+
+    def test_existing_directory_never_overwritten(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            dest = root / "author/model/Q4_K_M"
+            dest.mkdir(parents=True)
+            path = dest / "model-Q4_K_M.gguf"
+            path.write_bytes(b"wrong")
+            files = [hf.manifest_file(entry(path.name), path.name)]
+            with patch.object(queue, "ROOT", Path(tmp) / "state"), patch.object(queue, "repository_identity", return_value={"uuid":"test","relative":"models"}), patch.object(queue, "mounted_repository", return_value=root):
+                with self.assertRaises(ValueError):
+                    queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                self.assertEqual(path.read_bytes(), b"wrong")
+
+    def test_rpc_defaults_local_only(self):
+        config = queue.aria_config(queue.DEFAULTS, "secret")
+        self.assertIn("rpc-listen-all=false", config)
+        self.assertIn("auto-file-renaming=false", config)
+        self.assertIn("continue=true", config)
+        self.assertIn("rpc-secret=secret", config)
+
+
+if __name__ == "__main__":
+    unittest.main()
