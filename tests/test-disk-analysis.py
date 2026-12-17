@@ -14,20 +14,20 @@ spec.loader.exec_module(disk)
 
 
 class DiskAnalysisTests(unittest.TestCase):
-    def test_scan_arguments_and_read_only_mode(self):
+    def test_scan_arguments_enable_confirmed_delete_and_disable_shell(self):
         with tempfile.TemporaryDirectory(prefix="model space ") as tmp:
             path = Path(tmp).resolve()
             help_output = subprocess.CompletedProcess([], 0, "--threads NUM", "")
             with patch.object(disk.subprocess, "run", return_value=help_output):
                 command = disk.scan_command("/usr/local/bin/ncdu", path)
                 self.assertEqual(command, ["/usr/local/bin/ncdu", "--ignore-config", "-x",
-                                           "-r", "-r", "-t", "8", str(path)])
+                                           "--enable-delete", "--confirm-delete", "--disable-shell", "-t", "8", str(path)])
                 self.assertEqual(disk.scan_command("/usr/local/bin/ncdu", path, elevated=True),
                                  ["/usr/bin/sudo", *command])
 
     def test_older_ncdu_omits_thread_option(self):
         with patch.object(disk.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "ncdu 1.x", "")):
-            self.assertEqual(disk.ncdu_options("ncdu"), ["--ignore-config", "-x", "-r", "-r"])
+            self.assertEqual(disk.ncdu_options("ncdu"), ["--ignore-config", "-x", "--enable-delete", "--confirm-delete", "--disable-shell"])
 
     def test_external_mounts_exclude_internal_stale_and_symlinks(self):
         with tempfile.TemporaryDirectory() as tmp:
