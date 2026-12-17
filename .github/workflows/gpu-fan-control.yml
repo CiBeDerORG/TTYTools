@@ -21,6 +21,16 @@ jobs:
           for file in ttytools start-splash.sh lib/gpu-fan-control.sh lib/model-publish.sh tests/test-gpu-fan-control.sh; do
             bash -n "$file"
           done
+      - name: Check entrypoint symlink resolution
+        run: |
+          root="$(pwd -P)"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          ln -s "$root/ttytools" "$tmp/absolute"
+          ln -s absolute "$tmp/relative"
+          for entry in "$root/ttytools" "$tmp/absolute" "$tmp/relative"; do
+            bash -c 'source "$1"; test "$SCRIPT_DIR" = "$2" && declare -F ttytools_model_publish_menu >/dev/null && declare -F ttytools_gpu_fan_menu >/dev/null && declare -F ttytools_optimization_menu >/dev/null' _ "$entry" "$root"
+          done
       - name: Test curve configuration
         run: bash tests/test-gpu-fan-control.sh
       - name: Test model publishing helpers
