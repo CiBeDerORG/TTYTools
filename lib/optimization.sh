@@ -770,10 +770,10 @@ ttytools_opt_disable_facetime() {
   printf "\n正在打开 FaceTime。若当前已登录，请先执行 FaceTime → 设置 → 通用 → 退出登录。\n"
   printf "如果本来就未登录，确认登录界面没有已登录账号即可。\n"
   open -a "FaceTime" 2>/dev/null || true
-  printf "\n完成退出登录/确认未登录后，输入 SIGNED OUT 继续；输入其他内容取消："
+  printf "\n请确认 FaceTime 已退出登录或原本未登录。\n"
   local signout_confirm
-  read -r signout_confirm
-  if [ "$signout_confirm" != "SIGNED OUT" ]; then
+  read -r -p "确认 FaceTime 已退出登录？[y/N] " signout_confirm || signout_confirm=""
+  if [[ ! "$signout_confirm" =~ ^([yY]|[yY][eE][sS])$ ]]; then
     printf "\n未确认 FaceTime 账号已退出，取消后续服务禁用。\n"
     ttytools_opt_pause
     return
@@ -917,13 +917,13 @@ ttytools_opt_manage_icloud() {
         printf "Apple 说明：退出时，iCloud 数据可能从这台 Mac 移除；系统会询问是否保留副本。请先确认数据已同步，并选择需要保留在本机的数据。\n"
         printf "TTYTools 不会自动点击最终的「退出登录」，也不会保存账号密码或验证码。\n\n"
         local confirm
-        read -r -p "如果确认要退出整个 Apple Account，请输入 SIGN OUT：" confirm
-        if [ "$confirm" = "SIGN OUT" ]; then
+        read -r -p "确认打开整个 Apple Account 的退出登录设置？[y/N] " confirm || confirm=""
+        if [[ "$confirm" =~ ^([yY]|[yY][eE][sS])$ ]]; then
           open "x-apple.systempreferences:com.apple.systempreferences.AppleIDSettings" 2>/dev/null || open -a "System Settings" 2>/dev/null || true
           printf "\n请在 Apple Account 设置中点击「退出登录」，仔细阅读数据保留提示后再确认。\n"
           printf "以后恢复时，需要在此处重新登录 Apple Account，并重新启用需要的 iCloud 同步项目。\n"
         else
-          printf "\n确认文本不匹配，已取消。\n"
+          printf "\n已取消。\n"
         fi
         ttytools_opt_pause
         ;;
