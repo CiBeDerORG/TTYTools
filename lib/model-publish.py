@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import errno
+import filecmp
 import json
 import os
 import plistlib
@@ -266,6 +267,12 @@ def save_repository_path(path: Path) -> None:
     REPOSITORY_CONFIG.parent.mkdir(parents=True, exist_ok=True)
     REPOSITORY_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
     os.chmod(REPOSITORY_CONFIG, 0o600)
+    # Store stable volume identity so a changed /Volumes mount name is harmless.
+    metadata = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    if metadata.exists():
+        metadata.unlink()
+    if sys.platform == "darwin" and len(path.parts) >= 3 and path.parts[:2] == ("/", "Volumes"):
+        remember_repository_volume(path)
 
 
 
@@ -384,9 +391,26 @@ def find_external_volume(volume_name: str) -> dict[str, Any]:
     )
 
 
-def resolve_volume_repository(volume_name: str, relative: Path) -> Path:
+def remember_repository_volume(path: Path) -> None:
+    mount = Path(*path.parts[:3])
+    info = diskutil_plist("info", "-plist", str(mount))
+    uuid = info.get("VolumeUUID")
+    if not uuid or not volume_is_external(info) or not info.get("MountPoint"):
+        raise RuntimeError("无法确认模型仓库外置卷的 UUID")
+    relative = path.relative_to(Path(str(info["MountPoint"])).resolve())
+    metadata = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    metadata.write_text(json.dumps({
+        "saved_path": str(path), "uuid": uuid,
+        "name": info.get("VolumeName", mount.name), "relative": str(relative),
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(metadata, 0o600)
+
+
+def resolve_volume_repository(volume_name: str, relative: Path,
+                              volume: dict[str, Any] | None = None) -> Path:
     """Discover and mount an external volume and resolve its repository directory."""
-    volume = find_external_volume(volume_name)
+    if volume is None:
+        volume = find_external_volume(volume_name)
     identifier = volume.get("DeviceIdentifier")
     if not isinstance(identifier, str) or not re.fullmatch(r"disk[0-9]+s[0-9]+", identifier):
         raise RuntimeError("已找到外置卷，但 diskutil 未返回有效的卷标识符。")
@@ -420,6 +444,8 @@ def resolve_volume_repository(volume_name: str, relative: Path) -> Path:
         raise RuntimeError(f"磁盘挂载点不可访问：{mount_root}")
 
     repository = mount_root / relative
+    if relative.is_absolute() or ".." in relative.parts or not repository.resolve().is_relative_to(mount_root.resolve()):
+        raise RuntimeError("模型仓库路径超出外置磁盘挂载点")
     if not repository.is_dir():
         raise RuntimeError(
             f"外置磁盘已挂载：{mount_root}\n"
@@ -438,6 +464,17 @@ def active_repository() -> Path:
     saved = repository_path()
     if saved is None:
         raise ValueError("尚未设置模型仓库，请先进入「模型仓库」设置路径")
+    metadata_path = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    if sys.platform == "darwin" and metadata_path.is_file():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("saved_path") == str(saved):
+            info = diskutil_plist("info", "-plist", metadata["uuid"])
+            if info.get("VolumeUUID") != metadata["uuid"] or not volume_is_external(info):
+                raise RuntimeError("上次选择的外置磁盘 UUID 无法验证")
+            repository = resolve_volume_repository(
+                metadata["name"], Path(metadata["relative"]), info)
+            validate_distinct_roots(local_models_dir(), repository)
+            return repository
     if saved.is_dir():
         repository = saved.resolve()
     elif saved == DEFAULT_REPOSITORY_PATH:
@@ -447,6 +484,9 @@ def active_repository() -> Path:
     else:
         raise ValueError(f"模型仓库不可访问：{saved}")
     validate_distinct_roots(local_models_dir(), repository)
+    if sys.platform == "darwin" and len(repository.parts) >= 3 and repository.parts[:2] == ("/", "Volumes"):
+        # Upgrade legacy path-only configuration on its first successful mount.
+        save_repository_path(repository)
     return repository
 
 
@@ -467,7 +507,7 @@ def ask_path() -> Path | None:
             return None
         try:
             save_repository_path(path)
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, RuntimeError) as exc:
             print(f"设置失败：{exc}")
             return None
         print(f"模型仓库已设置为默认位置：{path}")
@@ -488,7 +528,7 @@ def ask_path() -> Path | None:
                     continue
             try:
                 save_repository_path(path)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RuntimeError) as exc:
                 print(f"设置失败：{exc}")
                 continue
             print(f"模型仓库已保存：{path}")
@@ -504,7 +544,8 @@ def file_manifest(folder: Path) -> dict[str, int]:
 
 
 def valid_quantization(folder: Path) -> bool:
-    return folder.is_dir() and not folder.is_symlink() and not check_model_folder(folder)
+    return (folder.is_dir() and folder.resolve() == folder
+            and not check_model_folder(folder))
 
 
 def is_loaded(source: Path, destination: Path) -> bool:
@@ -517,7 +558,7 @@ def is_loaded(source: Path, destination: Path) -> bool:
 
 def quantization_entries(model: Path, repository: Path, local: Path) -> list[tuple[Path, bool]]:
     entries = [(version, is_loaded(version, local / version.relative_to(repository)))
-               for version in child_directories(model) if valid_quantization(version)]
+               for version in child_directories(model)]
     return sorted(entries, key=lambda item: (not item[1], item[0].name.casefold()))
 
 
@@ -729,11 +770,15 @@ def publish_model(launcher: Path) -> None:
         versions = quantization_entries(folder, repository, local)
         print(f"\n选择量化版本：{folder.relative_to(repository)}")
         for index, (version, loaded) in enumerate(versions, 1):
-            print(f"  {index:2d}. {version.name}  [{'已装载' if loaded else '未装载'}]")
+            state = "已装载" if loaded else "未装载" if valid_quantization(version) else "文件异常"
+            print(f"  {index:2d}. {version.name}  [{state}]")
         selected = select_number(versions, "请选择量化版本（0 返回）：", lambda x: x[0].name)
         if selected is None:
             return
         version, _ = selected
+        if not valid_quantization(version):
+            print("所选量化版本不完整，请先检查外置模型文件。")
+            return
         destination = local / version.relative_to(repository)
         if not is_loaded(version, destination):
             destination = copy_quantization(version, repository, local)
@@ -790,6 +835,16 @@ def uninstall_model() -> None:
             return
         if not is_loaded(repository / relative, version) or process_uses_path(version):
             print("安全检查失败：模型正在使用或外置副本已变化。")
+            return
+        print("正在逐文件比对内外模型内容，确保不会删除唯一副本……")
+        filecmp.clear_cache()
+        source = repository / relative
+        if any(not filecmp.cmp(source / name, version / name, shallow=False)
+               for name in file_manifest(source)):
+            print("安全检查失败：内外模型文件内容不同，未删除。")
+            return
+        if process_uses_path(version):
+            print("模型正在使用，未删除。")
             return
         shutil.rmtree(version)
         print("量化版本已卸载，外置仓库中的原始模型不会受影响。")
