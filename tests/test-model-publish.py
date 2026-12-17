@@ -2,17 +2,52 @@
 import importlib.util
 import json
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "lib" / "model-publish.py"
+sys.path.insert(0, str(MODULE_PATH.parent))
 SPEC = importlib.util.spec_from_file_location("model_publish", MODULE_PATH)
 model_publish = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(model_publish)
 
 
 class ModelPublishTests(unittest.TestCase):
+    def test_internal_model_available_without_external_disk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            version = root / "author/model/Q4_K_M"
+            version.mkdir(parents=True)
+            (version / "model-Q4_K_M.gguf").write_bytes(b"weights")
+            rows = model_publish.available_quantizations(root, None)
+            self.assertEqual(rows[0][3], "仅内置")
+            with patch.object(model_publish, "local_models_dir", return_value=root), \
+                    patch.object(model_publish, "active_repository", side_effect=RuntimeError("offline")), \
+                    patch("builtins.input", return_value="1"), \
+                    patch.object(model_publish, "launch_model") as launch:
+                model_publish.publish_model(root / "start-splash.sh")
+                launch.assert_called_once()
+                self.assertTrue(str(launch.call_args.args[0]["path"]).startswith(str(version)))
+
+    def test_resume_staging_copy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo, local = base / "repo", base / "local"
+            src = repo / "author/model/Q4_K_M"
+            src.mkdir(parents=True)
+            (src / "model-Q4_K_M.gguf").write_bytes(b"complete weights")
+            stage = local / "author/model/.incoming-Q4_K_M"
+            stage.mkdir(parents=True)
+            (stage / "model-Q4_K_M.gguf").write_bytes(b"partial")
+            with patch.object(model_publish.shutil, "which", return_value=None):
+                dst = model_publish.copy_quantization(src, repo, local)
+            self.assertEqual(dst, local / "author/model/Q4_K_M")
+            self.assertEqual((dst / "model-Q4_K_M.gguf").read_bytes(), b"complete weights")
+            self.assertFalse(stage.exists())
+
+
     def test_repository_default_path_is_the_external_model_disk_location(self):
         self.assertEqual(
             model_publish.DEFAULT_REPOSITORY_PATH,
