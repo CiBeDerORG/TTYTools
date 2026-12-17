@@ -24,6 +24,10 @@ DEFAULTS = {"endpoint": hf.OFFICIAL, "concurrent": 3, "connections": 16,
 STOP = False
 
 
+class DiskUnavailable(RuntimeError):
+    pass
+
+
 def publish_module():
     spec = importlib.util.spec_from_file_location("model_publish", Path(__file__).resolve().with_name("model-publish.py"))
     module = importlib.util.module_from_spec(spec)
@@ -120,12 +124,14 @@ def repository_identity():
     return {"uuid": info["VolumeUUID"], "relative": str(root.relative_to(mount))}
 
 
-def mounted_repository(identity):
+def mounted_repository(identity, mount_if_needed=True):
     pub = publish_module()
     info = pub.diskutil_plist("info", "-plist", identity["uuid"])
     if info.get("VolumeUUID") != identity["uuid"] or not pub.volume_is_external(info):
         raise RuntimeError("外置磁盘 UUID 不匹配")
     if not info.get("MountPoint"):
+        if not mount_if_needed:
+            raise DiskUnavailable("下载期间外置磁盘已卸载")
         device = info.get("DeviceIdentifier", "")
         if not re.fullmatch(r"disk\d+s\d+", device):
             raise RuntimeError("外置磁盘未挂载")
@@ -157,7 +163,7 @@ def staging(root, task):
 
 
 def verify_directory(folder, files, hashes=True):
-    if folder.is_symlink() or not folder.is_dir():
+    if folder.resolve() != folder or not folder.is_dir():
         return False
     return all(hf.verify_file(folder / hf.component(f["name"]), f, hashes) for f in files)
 
@@ -181,7 +187,7 @@ def enqueue(repo, revision, quant, files, base):
     with lock("queue"):
         for p in (ROOT / "tasks").glob("*.json"):
             old = read_json(p)
-            if (old["repository"], old["repo"], old["quant"]) == (identity, repo, quant) and old["state"] not in ("complete", "cancelled"):
+            if (old["repository"], old["repo"], old["quant"]) == (identity, repo, quant) and old["state"] != "complete":
                 print("已有对应任务：" + old["id"])
                 return old["id"]
         write_json(task_path(t["id"]), t)
@@ -229,6 +235,28 @@ def stop_process(process, config, secret):
             process.wait()
 
 
+def ensure_child_dirs(root, parts, device):
+    """Create only descendants of an opened external directory, never the mount path."""
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if os.fstat(fd).st_dev != device:
+            raise DiskUnavailable("外置磁盘设备已变化")
+        for part in parts:
+            if part not in (".ttytools-downloads",):
+                hf.component(part)
+            try:
+                os.mkdir(part, mode=0o755, dir_fd=fd)
+            except FileExistsError:
+                pass
+            next_fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = next_fd
+            if os.fstat(fd).st_dev != device:
+                raise DiskUnavailable("目录不在外置磁盘上")
+    finally:
+        os.close(fd)
+
+
 def run_task(task):
     task_id = task["id"]
     root = mounted_repository(task["repository"])
@@ -242,15 +270,19 @@ def run_task(task):
             return
         raise RuntimeError("正式模型目录已经存在，拒绝覆盖")
     # Only create descendants after verifying the mounted volume.
-    stage.mkdir(parents=True, exist_ok=True)
-    if stage.stat().st_dev != root.stat().st_dev:
+    device = root.stat().st_dev
+    ensure_child_dirs(root, (".ttytools-downloads", task_id), device)
+    if stage.stat().st_dev != device:
         raise RuntimeError("临时目录不在外置磁盘")
     stage_stat = stage.stat()
     def guard():
-        current = mounted_repository(task["repository"])
-        st = stage.stat()
-        if current != root or (st.st_dev, st.st_ino) != (stage_stat.st_dev, stage_stat.st_ino):
-            raise RuntimeError("下载期间外置磁盘或临时目录发生变化")
+        try:
+            current = mounted_repository(task["repository"], mount_if_needed=False)
+            st = stage.stat()
+            if current != root or (st.st_dev, st.st_ino) != (stage_stat.st_dev, stage_stat.st_ino):
+                raise DiskUnavailable("下载期间外置磁盘或临时目录发生变化")
+        except (OSError, RuntimeError, ValueError, KeyError) as exc:
+            raise DiskUnavailable("下载期间外置磁盘不可访问") from exc
     config = settings()
     secret = secrets.token_hex(32)
     conf = ROOT / "aria2.conf"
@@ -275,6 +307,12 @@ def run_task(task):
             pending.append(file)
     process = None
     try:
+        guard()
+        remaining = sum(max(0, file["size"] - (
+            (stage / file["name"]).stat().st_size if (stage / file["name"]).exists() else 0))
+                        for file in pending)
+        if shutil.disk_usage(stage).free < remaining:
+            raise RuntimeError("外置仓库剩余空间不足")
         if pending:
             # Working directory is the actual external staging directory, not the symlink or home.
             process = subprocess.Popen([binary, "--conf-path=" + str(conf)], cwd=stage,
@@ -329,7 +367,8 @@ def run_task(task):
         return
     update(task_id, state="verifying", speed=0)
     guard()
-    if not verify_directory(stage, task["files"]):
+    if ({p.name for p in stage.iterdir()} != {f["name"] for f in task["files"]}
+            or not verify_directory(stage, task["files"])):
         raise RuntimeError("下载文件大小或哈希校验失败")
     if publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
@@ -340,7 +379,7 @@ def run_task(task):
             return
         if dest.exists() or dest.resolve() != dest:
             raise RuntimeError("正式目录已存在或路径异常，拒绝覆盖")
-        dest.parent.mkdir(parents=True, exist_ok=True)
+        ensure_child_dirs(root, dest.parent.relative_to(root).parts, device)
         guard()
         # Same volume: atomic promotion makes the model visible to publishing only after verification.
         os.rename(stage, dest)
@@ -375,6 +414,9 @@ def worker():
                     continue
                 try:
                     run_task(task)
+                except DiskUnavailable as exc:
+                    log(task, str(exc))
+                    update(task["id"], state="waiting_disk", speed=0, error=str(exc))
                 except Exception as exc:
                     # Do not log URLs, headers, or credentials from HTTP exceptions.
                     message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
@@ -397,7 +439,7 @@ def worker():
 def request(task_id, action):
     with lock("queue"):
         t = get_task(task_id)
-        if t["state"] in ("complete", "cancelled"):
+        if t["state"] == "complete" or (t["state"] == "cancelled" and action != "run"):
             raise ValueError("任务已经结束")
         if action == "run":
             t.update(desired="run", state="queued", error="", speed=0)
@@ -447,7 +489,10 @@ def service_start():
 
 
 def service_stop():
-    launchctl("bootout", domain() + "/" + AGENT, check=False)
+    target_name = domain() + "/" + AGENT
+    if subprocess.run(["/bin/launchctl", "print", target_name], stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL).returncode == 0:
+        launchctl("bootout", target_name)
     agent_path().unlink(missing_ok=True)
     print("下载服务已停止；任务与断点保留。")
 
