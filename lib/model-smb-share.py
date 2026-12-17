@@ -17,8 +17,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CONFIG_DIR = Path.home() / ".config" / "ttytools"
-REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
+import model_repository as common
+
+CONFIG_DIR = common.CONFIG_DIR
+REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
 SMB_CONFIG = CONFIG_DIR / "model-smb-share.json"
 SMBD_PLIST = Path("/System/Library/LaunchDaemons/com.apple.smbd.plist")
 SHARING = "/usr/sbin/sharing"
@@ -54,10 +56,9 @@ def sudo_run(command: list[str], *, capture: bool = True) -> subprocess.Complete
 
 def repository_path() -> Path | None:
     try:
-        value = REPOSITORY_CONFIG.read_text(encoding="utf-8").strip()
-    except OSError:
+        return common.configured_path(REPOSITORY_CONFIG)
+    except (OSError, ValueError):
         return None
-    return Path(os.path.expanduser(value)) if value else None
 
 
 def load_config() -> dict[str, Any]:
@@ -434,8 +435,10 @@ def smb_menu() -> None:
         if choice == "0":
             return
         if choice == "1":
-            if not repository or not repository.is_dir():
-                print("请先设置并挂载有效的模型仓库。")
+            try:
+                repository = common.repository_module().active_repository()
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"模型仓库不可用：{exc}")
                 continue
             default_name = str(config.get("share_name") or repository.name)
             name = input(f"共享名称 [{default_name}]：").strip() or default_name
