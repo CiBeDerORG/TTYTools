@@ -86,6 +86,44 @@ class ModelDownloadTest(unittest.TestCase):
                     queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
                 self.assertEqual(path.read_bytes(), b"wrong")
 
+    def test_pause_acknowledged_only_after_worker_settles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            identity = {"uuid":"test","relative":"models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root):
+                tid = queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL)
+                self.assertIsNotNone(queue.claim(tid))
+                queue.request(tid, "pause")
+                self.assertEqual(queue.get_task(tid)["state"], "pausing")
+                queue.update(tid, state="downloading", done=2)
+                self.assertEqual(queue.get_task(tid)["state"], "pausing")
+                with self.assertRaises(ValueError):
+                    queue.cleanup_task(tid)
+                queue.settle(tid)
+                self.assertEqual(queue.get_task(tid)["state"], "paused")
+                stage = queue.staging(root, queue.get_task(tid))
+                stage.mkdir(parents=True)
+                (stage / "partial").write_bytes(b"partial")
+                queue.cleanup_task(tid)
+                self.assertFalse(stage.exists())
+                self.assertEqual(queue.tasks(), [])
+
+    def test_reselect_cancelled_task_resumes_same_manifest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            identity = {"uuid":"test","relative":"models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root):
+                tid = queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL)
+                queue.request(tid, "cancel")
+                self.assertEqual(queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL), tid)
+                self.assertEqual(queue.get_task(tid)["state"], "queued")
+
     def test_rpc_defaults_local_only(self):
         config = queue.aria_config(queue.DEFAULTS, "secret")
         self.assertIn("rpc-listen-all=false", config)
