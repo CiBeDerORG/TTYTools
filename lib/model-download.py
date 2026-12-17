@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Interactive TTYTools model-download menu."""
 import shutil
+import os
+import select as terminal_select
 import subprocess
 import sys
 import time
@@ -9,7 +11,7 @@ import model_download_hf as hf
 import model_download_queue as queue
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
-          "waiting_disk": "等待磁盘", "verifying": "校验中", "complete": "已完成",
+          "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "校验中", "complete": "已完成",
           "failed": "失败", "cancelled": "已取消"}
 
 
@@ -83,7 +85,7 @@ def choose_model(search):
             state = "目录冲突"
         else:
             task = next((t for t in reversed(existing) if t["repository"] == identity and
-                         t["repo"] == repo and t["quant"] == name and t["state"] != "cancelled"), None)
+                         t["repo"] == repo and t["quant"] == name), None)
             if task:
                 state = STATES.get(task["state"], task["state"])
         print(f"  {i:2d}. {name}  {size(sum(f['size'] for f in files))} · {len(files)} 文件 [{state}]")
@@ -98,6 +100,8 @@ def choose_model(search):
             raise ValueError("无效量化版本编号")
         chosen = list(dict.fromkeys(names[int(p) - 1] for p in indexes))
     print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for n in chosen for f in variants[n]))}")
+    reserved, free = queue.check_batch_space(root, identity, repo, {n: variants[n] for n in chosen})
+    print(f"待下载总容量约 {size(reserved)} · 外置盘可用 {size(free)}")
     if input("创建后台下载任务？[y/N]：").strip().lower() != "y":
         return
     if not ensure_aria2():
@@ -105,7 +109,7 @@ def choose_model(search):
     for name in chosen:
         task_id = queue.enqueue(repo, revision, name, variants[name], base)
         if task_id:
-            print(f"任务已创建：{name} · {task_id}")
+            print(f"任务已就绪：{name} · {task_id}")
     queue.service_start()
 
 
@@ -125,7 +129,10 @@ def task_menu():
                   + (f" · {size(speed)}/s · 剩余约 {max(0, eta)/60:.1f} 分钟" if eta is not None else ""))
             if t.get("error") and t["state"] in ("failed", "waiting_disk"):
                 print("      " + t["error"])
-        answer = input("选择任务（R 刷新，0 返回）：").strip()
+        answer = input("选择任务（R 刷新，L 实时进度，0 返回）：").strip()
+        if answer.lower() == "l":
+            live_progress()
+            continue
         if answer.lower() == "r":
             continue
         if answer in ("", "0"):
@@ -134,7 +141,7 @@ def task_menu():
             continue
         t = records[int(answer) - 1]
         print(f"任务：{t['repo']}/{t['quant']}")
-        print("  1. 暂停\n  2. 继续 / 重试\n  3. 取消（保留临时文件）\n  4. 查看服务日志\n  0. 返回")
+        print("  1. 暂停\n  2. 继续 / 重试\n  3. 取消（保留临时文件）\n  4. 查看服务日志\n  5. 清理任务及临时文件\n  0. 返回")
         choice = input("请选择：").strip()
         if choice == "1":
             queue.request(t["id"], "pause")
@@ -147,6 +154,24 @@ def task_menu():
                 queue.request(t["id"], "cancel")
         elif choice == "4":
             show_logs()
+        elif choice == "5":
+            if input("确认清理任务记录及其临时文件？正式模型不会删除。[y/N]：").lower() == "y":
+                queue.cleanup_task(t["id"])
+                print("清理完成。")
+
+
+def live_progress():
+    print("实时下载进度，每 2 秒刷新；按回车返回。")
+    while True:
+        if sys.stdout.isatty():
+            print("\033[2J\033[H", end="")
+        print("实时下载进度（回车返回）")
+        for t in queue.tasks():
+            percent = min(100, 100 * t["done"] / max(1, t["total"]))
+            print(f"{t['repo']}/{t['quant']} [{STATES.get(t['state'], t['state'])}] {percent:.1f}% · {size(t.get('speed', 0))}/s")
+        if terminal_select.select([sys.stdin], [], [], 2)[0]:
+            sys.stdin.readline()
+            return
 
 
 def show_logs():
