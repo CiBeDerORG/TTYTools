@@ -63,7 +63,7 @@ class ModelPublishTests(unittest.TestCase):
                     patch.object(model_publish, "local_models_dir", return_value=local), \
                     patch.object(model_publish, "repository_path", return_value=external), \
                     patch.object(model_publish, "ensure_splash_cache_idle"), \
-                    patch("builtins.input", return_value="CLEAN"):
+                    patch("builtins.input", return_value="y"):
                 model_publish.clean_splash_cache()
             self.assertEqual(list(cache.iterdir()), [])
             self.assertEqual(original.read_bytes(), b"keep")
@@ -79,16 +79,45 @@ class ModelPublishTests(unittest.TestCase):
             with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
                     patch.object(model_publish, "repository_path", return_value=None), \
                     patch.object(model_publish, "local_models_dir", return_value=cache / "models"), \
-                    patch("builtins.input", return_value="CLEAN"):
+                    patch("builtins.input", return_value="y"):
                 model_publish.clean_splash_cache()
             self.assertTrue(weights.exists())
             with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
                     patch.object(model_publish, "repository_path", return_value=None), \
                     patch.object(model_publish, "local_models_dir", return_value=root / "local"), \
                     patch.object(model_publish, "ensure_splash_cache_idle", side_effect=RuntimeError("busy")), \
-                    patch("builtins.input", return_value="CLEAN"):
+                    patch("builtins.input", return_value="y"):
                 model_publish.clean_splash_cache()
             self.assertTrue(weights.exists())
+
+    def test_cleanup_and_uninstall_require_affirmative_confirmation(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache, local, external = root / "cache", root / "local", root / "external"
+            cache.mkdir()
+            (cache / "cached.gguf").write_bytes(b"cached")
+            relative = Path("author/model/Q4_K_M")
+            for base in (local, external):
+                version = base / relative
+                version.mkdir(parents=True)
+                (version / "model-Q4_K_M.gguf").write_bytes(b"weights")
+            with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
+                    patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "repository_path", return_value=external), \
+                    patch.object(model_publish, "active_repository", return_value=external), \
+                    patch.object(model_publish, "process_uses_path", return_value=False), \
+                    patch.object(model_publish, "ensure_splash_cache_idle"):
+                for answer in ("", "n", "CLEAN"):
+                    with patch("builtins.input", return_value=answer):
+                        model_publish.clean_splash_cache()
+                    self.assertTrue((cache / "cached.gguf").exists())
+                with patch("builtins.input", side_effect=["1", "n"]):
+                    model_publish.uninstall_model()
+                self.assertTrue((local / relative).exists())
+                with patch("builtins.input", side_effect=["1", "y"]):
+                    model_publish.uninstall_model()
+                self.assertFalse((local / relative).exists())
+                self.assertTrue((external / relative / "model-Q4_K_M.gguf").exists())
 
     def test_repository_default_path_is_the_external_model_disk_location(self):
         self.assertEqual(
