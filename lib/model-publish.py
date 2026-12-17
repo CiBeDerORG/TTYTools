@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import errno
+import fcntl
+import hashlib
 import filecmp
 import json
 import os
@@ -17,13 +19,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-CONFIG_DIR = Path.home() / ".config" / "ttytools"
-REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
+import model_repository as common
+
+CONFIG_DIR = common.CONFIG_DIR
+REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
 DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/模型")
 DEFAULT_REPOSITORY_VOLUME_NAME = "爱国者1T"
 DISKUTIL = "/usr/sbin/diskutil"
-DEFAULT_LOCAL_MODELS = Path.home() / "AI" / "models"
-LOCAL_MODELS_CONFIG = CONFIG_DIR / "model-local.path"
+DEFAULT_LOCAL_MODELS = common.DEFAULT_LOCAL_MODELS
+LOCAL_MODELS_CONFIG = common.LOCAL_MODELS_CONFIG
 PRUNE_DIRS = {
     ".git", ".cache", ".locks", "blobs", "refs", "datasets",
     "__pycache__", "draft", "drafts", "mtp", "dflash", "hub",
@@ -38,14 +42,7 @@ SHARD_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
 def local_models_dir() -> Path:
-    try:
-        value = LOCAL_MODELS_CONFIG.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        value = ""
-    path = Path(value).expanduser() if value else DEFAULT_LOCAL_MODELS
-    if not path.is_absolute():
-        raise ValueError("内置模型目录必须是绝对路径")
-    return path.resolve()
+    return common.configured_path(LOCAL_MODELS_CONFIG, DEFAULT_LOCAL_MODELS).resolve()
 
 
 def validate_distinct_roots(local: Path, repository: Path | None) -> None:
@@ -254,12 +251,9 @@ def report_repository_access_error(repository: Path, error: OSError) -> None:
 
 def repository_path() -> Path | None:
     try:
-        value = REPOSITORY_CONFIG.read_text(encoding="utf-8").strip()
+        return common.configured_path(REPOSITORY_CONFIG)
     except OSError:
         return None
-    if not value:
-        return None
-    return Path(os.path.expanduser(value))
 
 
 def save_repository_path(path: Path) -> None:
@@ -665,72 +659,73 @@ def copy_quantization(source: Path, repository: Path, local: Path) -> Path | Non
     if destination.resolve() != destination or source.resolve() != source:
         print("模型路径包含符号链接，已拒绝复制。")
         return None
-    destination_root = destination.parent
-    destination_root.mkdir(parents=True, exist_ok=True)
-    model_name = destination.name
-    if destination.exists():
-        if is_loaded(source, destination):
-            print(f"内置目录已存在该量化版本：{destination}")
+    parent = destination.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    # Stable hidden directory and per-model lock allow resuming interrupted copies.
+    staging = parent / (".incoming-" + destination.name)
+    lock_path = parent / (".sync-" + hashlib.sha256(destination.name.encode()).hexdigest()[:24] + ".lock")
+    try:
+        with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                print("该量化模型正在装载，请稍后再试。")
+                return None
+            if destination.exists():
+                if is_loaded(source, destination):
+                    return destination
+                print("正式内置目录已存在但不匹配，保留原文件，不自动覆盖：" + str(destination))
+                return None
+            if not valid_quantization(source):
+                raise ValueError("源模型不完整")
+            source_manifest = file_manifest(source)
+            size = sum(source_manifest.values())
+            if staging.resolve() != staging:
+                raise ValueError("临时装载目录包含符号链接")
+            resumed = staging.exists()
+            if resumed:
+                validate_copy_source(staging)
+                if any(p.is_symlink() for p in staging.rglob("*")):
+                    raise ValueError("临时目录包含符号链接")
+            staging.mkdir(exist_ok=True)
+            # Reserve remaining bytes; partial files stay in staging, never in the published directory.
+            existing = file_manifest(staging)
+            if set(existing) - set(source_manifest):
+                raise ValueError("临时目录包含额外文件，请手动核查：" + str(staging))
+            # In-place writes only affect staging; reserve conservatively using allocated blocks.
+            allocated = sum(min(source_manifest[name], (staging / name).stat().st_blocks * 512)
+                            for name in existing)
+            free = shutil.disk_usage(parent).free
+            if free < max(0, size - allocated) + min(size // 20, 1024**3):
+                print(f"内置盘空间不足：模型 {human_size(size)}，已暂存 {human_size(allocated)}，可用 {human_size(free)}。请先卸载其他模型。")
+                return None
+            print(f"\n{'继续装载' if resumed else '装载模型'}：{source}\n目标：{destination}\n模型大小：{human_size(size)} · 可用：{human_size(free)}")
+            rsync = shutil.which("rsync")
+            if rsync:
+                command = [rsync, "-aL", "--partial", "--inplace", "--human-readable", "--progress", "--stats"]
+                if resumed:
+                    command.append("--checksum")
+                result = subprocess.run(command + ["--", str(source) + "/", str(staging) + "/"], check=False)
+                if result.returncode:
+                    raise RuntimeError(f"rsync 复制失败，状态码 {result.returncode}")
+            else:
+                # Fallback copies one file at a time; completed matching files are reused.
+                for name in source_manifest:
+                    src, dst = source / name, staging / name
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if dst.is_file() and filecmp.cmp(src, dst, shallow=False):
+                        continue
+                    shutil.copyfile(src, dst)
+            if file_manifest(source) != source_manifest or not is_loaded(source, staging):
+                raise RuntimeError("源文件发生变化或复制后的模型清单不一致")
+            if destination.exists() or destination.resolve() != destination:
+                raise RuntimeError("正式目录已经存在或路径发生变化，未覆盖")
+            os.rename(staging, destination)
+            print("模型装载完成。")
             return destination
-        print(f"目标目录已存在但不完整或内容不匹配，为避免覆盖数据已停止：{destination}")
-        return None
-
-    try:
-        validate_copy_source(source)
-    except (OSError, ValueError) as exc:
-        print(f"源模型目录无法安全复制：{exc}")
-        return None
-    size = folder_size(source)
-    free = shutil.disk_usage(destination_root).free
-    if size <= 0:
-        print("源模型目录为空，取消复制。")
-        return None
-    if free < size * 1.05:
-        print(f"内置盘空间不足：需要约 {human_size(size)}，可用 {human_size(free)}。")
-        return None
-
-    staging = destination_root / f".incoming-{model_name}-{os.getpid()}-{time.time_ns()}"
-    print(f"\n复制模型：{source}")
-    print(f"目标位置：{destination}")
-    print(f"模型大小：{human_size(size)} · 可用空间：{human_size(free)}")
-    print("复制过程中请勿拔出外置硬盘。")
-    try:
-        staging.mkdir()
-        rsync = shutil.which("rsync")
-        if rsync:
-            result = subprocess.run(
-                [rsync, "-aL", "--human-readable", "--progress", "--stats",
-                 "--", str(source) + "/", str(staging) + "/"],
-                check=False,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(f"rsync 复制失败，状态码 {result.returncode}")
-        else:
-            shutil.rmtree(staging)
-            shutil.copytree(source, staging, symlinks=False)
-        copied_targets = scan_targets(staging)
-        source_targets = scan_targets(source)
-        if not is_loaded(source, staging):
-            raise RuntimeError("复制后文件清单、大小或模型分片检查不一致")
-        copied_size = folder_size(staging)
-        if copied_size != size:
-            raise RuntimeError(
-                f"复制后文件大小不一致：源 {human_size(size)}，目标 {human_size(copied_size)}"
-            )
-        if not copied_targets or len(copied_targets) != len(source_targets):
-            raise RuntimeError(
-                f"复制后模型检查不一致：源 {len(source_targets)} 项，目标 {len(copied_targets)} 项"
-            )
-        if destination.exists():
-            raise RuntimeError("复制期间目标目录被其他进程创建，未覆盖现有目录")
-        os.rename(staging, destination)
-        print("模型复制完成并通过目录检查。")
-        return destination
-    except Exception as exc:
-        if staging.exists():
-            shutil.rmtree(staging, ignore_errors=True)
-        print(f"模型复制失败：{exc}")
-        print("外置仓库中的原始模型未被修改。")
+    except (Exception, KeyboardInterrupt) as exc:
+        print(f"模型装载未完成：{exc or '已中断'}")
+        print(f"已保留临时文件，可再次选择相同量化版本继续：{staging}")
         return None
 
 
@@ -756,38 +751,70 @@ def launch_model(target: dict[str, Any], launcher: Path) -> None:
         print(f"start-splash.sh 退出，状态码：{result.returncode}")
 
 
+def available_quantizations(local: Path, repository: Path | None) -> list[tuple[Path, Path | None, Path | None, str]]:
+    """Merge both libraries without scanning a model more than once per listing."""
+    rows = {}
+    for root, side in ((local, 0), (repository, 1)):
+        if root is None:
+            continue
+        for model in model_directories(root):
+            for version in child_directories(model):
+                relative = version.relative_to(root)
+                pair = rows.setdefault(relative, [None, None])
+                pair[side] = version
+    result = []
+    for relative, (internal, external) in rows.items():
+        local_ok = internal is not None and valid_quantization(internal)
+        external_ok = external is not None and valid_quantization(external)
+        if local_ok:
+            state = "已装载" if external_ok else "仅内置"
+        elif internal is not None:
+            state = "内置异常"
+        elif external_ok:
+            state = "未装载"
+        else:
+            state = "文件异常"
+        result.append((relative, internal, external, state))
+    rank = {"已装载": 0, "仅内置": 0, "未装载": 1, "内置异常": 2, "文件异常": 3}
+    return sorted(result, key=lambda row: (rank[row[3]], str(row[0]).casefold()))
+
+
 def publish_model(launcher: Path) -> None:
     try:
-        repository = active_repository()
         local = local_models_dir()
         local.mkdir(parents=True, exist_ok=True)
-        folders = show_repo_models(repository)
-        if not folders:
+        try:
+            repository = active_repository()
+        except (OSError, ValueError, RuntimeError) as exc:
+            repository = None
+            print(f"外置仓库暂不可用：{exc}\n仍可启动内置模型。")
+        rows = available_quantizations(local, repository)
+        if not rows:
+            print("没有可选择的量化模型。")
             return
-        folder = select_number(folders, "\n选择模型（0 返回）：", lambda x: x.name)
-        if folder is None:
-            return
-        versions = quantization_entries(folder, repository, local)
-        print(f"\n选择量化版本：{folder.relative_to(repository)}")
-        for index, (version, loaded) in enumerate(versions, 1):
-            state = "已装载" if loaded else "未装载" if valid_quantization(version) else "文件异常"
-            print(f"  {index:2d}. {version.name}  [{state}]")
-        selected = select_number(versions, "请选择量化版本（0 返回）：", lambda x: x[0].name)
+        print(f"\n========== 选择模型 ==========\n内置仓库：{local}\n外置仓库：{repository or '不可用'}")
+        for index, (relative, internal, external, state) in enumerate(rows, 1):
+            print(f"  {index:2d}. {relative}  [{state}]")
+        selected = select_number(rows, "选择量化模型（0 返回）：", lambda row: str(row[0]))
         if selected is None:
             return
-        version, _ = selected
-        if not valid_quantization(version):
-            print("所选量化版本不完整，请先检查外置模型文件。")
+        relative, internal, external, state = selected
+        if internal is not None and valid_quantization(internal):
+            destination = internal
+        elif internal is not None:
+            print("内置正式目录不完整，保留现有文件，请先人工检查。")
             return
-        destination = local / version.relative_to(repository)
-        if not is_loaded(version, destination):
-            destination = copy_quantization(version, repository, local)
+        elif external is not None and repository is not None and valid_quantization(external):
+            destination = copy_quantization(external, repository, local)
+        else:
+            print("所选量化模型不完整。")
+            return
         if destination is None:
             return
-        target = select_target(scan_targets(destination))
+        targets = scan_targets(destination)
+        target = targets[0] if len(targets) == 1 else select_target(targets)
         if target is not None:
-            print(f"\n已选择：{target['label']}")
-            print(f"模型路径：{target['path']}")
+            print(f"\n已选择：{target['label']}\n模型路径：{target['path']}")
             launch_model(target, launcher)
     except (OSError, ValueError, RuntimeError) as exc:
         print(f"发布模型失败：{exc}")
@@ -902,7 +929,7 @@ def check_model_folder(folder: Path) -> list[str]:
 
 
 def manage_smb_share() -> None:
-    helper = Path(__file__).with_name("model-smb-share.py")
+    helper = Path(__file__).resolve().with_name("model-smb-share.py")
     if not helper.is_file():
         print(f"SMB 共享模块缺失：{helper}")
         return
@@ -1009,7 +1036,7 @@ def main() -> int:
     if sys.platform != "darwin":
         print("模型发布功能目前仅支持 macOS。")
         return 1
-    launcher = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else Path("start-splash.sh").resolve()
+    launcher = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "start-splash.sh"
     try:
         models_dir = local_models_dir()
         validate_distinct_roots(models_dir, repository_path())
@@ -1025,6 +1052,14 @@ def main() -> int:
         print("内置模型目录：" + str(local_models_dir()))
         repository = repository_path()
         print("外置模型仓库：" + (str(repository) if repository else "未设置"))
+        total, free = common.capacity(local_models_dir())
+        print(f"内置磁盘可用：{common.format_size(free)} / {common.format_size(total)}")
+        if repository and repository.is_dir():
+            try:
+                total, free = common.capacity(repository)
+                print(f"外置磁盘可用：{common.format_size(free)} / {common.format_size(total)}")
+            except OSError:
+                pass
         print("\n  1. 升级 Splash")
         print("  2. 发布模型")
         print("  3. 卸载模型")
