@@ -51,6 +51,61 @@ class DiskAnalysisTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 disk.custom_directory()
 
+    def test_trash_cleanup_preserves_directory_and_symlink_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            trash = root / ".Trash"
+            trash.mkdir()
+            original = root / "model.gguf"
+            original.write_bytes(b"keep")
+            (trash / "link").symlink_to(original)
+            (trash / "old-model").mkdir()
+            (trash / "old-model" / "weights").write_bytes(b"discard")
+            (trash / ".hidden").write_bytes(b"discard")
+            with patch.object(disk, "trash_directory", return_value=trash), \
+                    patch.object(disk.common, "configured_path", return_value=None), \
+                    patch("builtins.input", return_value="n"):
+                disk.clean_trash()
+                self.assertTrue((trash / ".hidden").exists())
+            with patch.object(disk, "trash_directory", return_value=trash), \
+                    patch.object(disk.common, "configured_path", return_value=None), \
+                    patch("builtins.input", return_value="y"):
+                disk.clean_trash()
+            self.assertTrue(trash.is_dir())
+            self.assertEqual(list(trash.iterdir()), [])
+            self.assertEqual(original.read_bytes(), b"keep")
+
+    def test_trash_refuses_symlink_and_configured_repository(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            original = root / "repository"
+            original.mkdir()
+            (original / "weights").write_bytes(b"keep")
+            trash = root / ".Trash"
+            trash.symlink_to(original, target_is_directory=True)
+            with patch.object(disk, "trash_directory", return_value=trash):
+                with self.assertRaises(ValueError):
+                    disk.clean_trash()
+            self.assertTrue((original / "weights").exists())
+            trash.unlink()
+            trash.mkdir()
+            (trash / "models").mkdir()
+            with patch.object(disk, "trash_directory", return_value=trash), \
+                    patch.object(disk.common, "configured_path", return_value=trash / "models"):
+                with self.assertRaises(ValueError):
+                    disk.clean_trash()
+            self.assertTrue((trash / "models").exists())
+
+    def test_trash_menu_does_not_require_ncdu(self):
+        with patch.object(disk.sys, "platform", "darwin"), \
+                patch.object(disk.common, "repository_module"), \
+                patch.object(disk, "ensure_ncdu") as install, \
+                patch.object(disk, "clean_trash") as clean, \
+                patch("builtins.input", side_effect=["9", "0"]):
+            self.assertEqual(disk.menu(), 0)
+            clean.assert_called_once()
+            install.assert_not_called()
+
     def test_menu_reuses_repository_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp).resolve()
