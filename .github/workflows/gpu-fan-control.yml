@@ -76,6 +76,10 @@ jobs:
         run: |
           python3 -m py_compile lib/disk-analysis.py tests/test-disk-analysis.py
           python3 tests/test-disk-analysis.py
+      - name: Test cache and Easy log cleanup
+        run: |
+          python3 -m py_compile lib/cache_cleanup.py tests/test-cache-cleanup.py
+          python3 tests/test-cache-cleanup.py
       - name: Check explicit Splash model path option
         run: |
           bash start-splash.sh --help | grep -q -- "--model-dir PATH"
