@@ -39,7 +39,7 @@ def ncdu_options(binary):
     """Keep older ncdu releases usable; threads require ncdu 2.5+."""
     result = subprocess.run([binary, "--help"], capture_output=True, text=True, check=True)
     help_text = result.stdout + result.stderr
-    options = ["--ignore-config", "-x", "-r", "-r"]
+    options = ["--ignore-config", "-x", "--enable-delete", "--confirm-delete", "--disable-shell"]
     if "--threads" in help_text:
         options.extend(["-t", str(THREADS)])
     return options
@@ -50,7 +50,7 @@ def scan_command(binary, directory, *, elevated=False):
     if not path.is_dir():
         raise ValueError("请选择有效目录")
     command = [binary, *ncdu_options(binary), str(path)]
-    # Elevated scans are always read-only; do not expose a root shell.
+    # Deletion is explicit and confirmed by ncdu; never expose a root shell.
     if elevated:
         command.insert(0, "/usr/bin/sudo")
     return command
@@ -113,9 +113,10 @@ def scan(binary, directory, *, elevated=False):
     total, free = common.capacity(path)
     print(f"\n分析目录：{path}")
     print(f"磁盘可用：{common.format_size(free)} / {common.format_size(total)}")
-    print("ncdu 只读模式：方向键浏览，回车进入，q 返回工具箱。")
+    print("ncdu：方向键浏览，回车进入，d 删除（需确认），q 返回工具箱。")
+    print("删除将直接移除文件，不进入废纸篓；模型仓库的备份校验和运行状态保护不适用于 ncdu。")
     if elevated:
-        print("管理员扫描仍受 macOS 完全磁盘访问权限限制。")
+        print("管理员模式允许删除当前权限可操作的文件，请谨慎处理系统目录；仍受 macOS 完全磁盘访问权限限制。")
     result = subprocess.run(command, check=False)
     if result.returncode:
         print(f"ncdu 已退出（状态码：{result.returncode}）；如遇权限错误，请检查完全磁盘访问权限。")
@@ -129,7 +130,7 @@ def menu():
     repository = common.repository_module()
     while True:
         print("\n========== TTYTools · 磁盘空间分析 ==========")
-        print("分析引擎：ncdu · 只读模式")
+        print("分析引擎：ncdu · 支持删除（需确认）")
         print("  1. 分析内置磁盘")
         print("  2. 分析外置磁盘")
         print("  3. 分析内置模型仓库")
@@ -144,7 +145,7 @@ def menu():
             elevated = False
             if choice == "1":
                 directory = DATA_VOLUME
-                elevated = confirm("是否使用管理员权限扫描内置数据卷")
+                elevated = confirm("是否使用管理员权限扫描内置数据卷（包括删除权限）")
             elif choice == "2":
                 directory = choose_external(repository)
             elif choice == "3":
