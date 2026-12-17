@@ -857,8 +857,8 @@ def uninstall_model() -> None:
             return
         print(f"即将删除：{version}")
         print(f"释放空间：约 {human_size(folder_size(version))}")
-        if input(f"输入「{relative}」确认删除：") != str(relative):
-            print("名称不匹配，已取消。")
+        if input("确认删除所选内置量化模型？[y/N]：").strip().casefold() not in ("y", "yes"):
+            print("已取消删除。")
             return
         if not is_loaded(repository / relative, version) or process_uses_path(version):
             print("安全检查失败：模型正在使用或外置副本已变化。")
@@ -1102,7 +1102,7 @@ def clean_splash_cache() -> None:
         print(f"缓存占用约：{common.format_size(allocated)}")
         print("仅清理此目录内的缓存文件，不清理已配置模型仓库、Splash 设置、钥匙串或运行日志。")
         print("缓存中可能包含未备份的模型，删除后可能需要重新下载。APFS 共享块或快照可能影响实际释放空间。")
-        if input("输入 CLEAN 确认清理（其他输入取消）：").strip() != "CLEAN":
+        if input("确认清理 Splash 模型缓存？[y/N]：").strip().casefold() not in ("y", "yes"):
             print("已取消清理。")
             return
         validate_splash_cache(cache)
