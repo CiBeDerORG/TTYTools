@@ -182,7 +182,7 @@ main() {
     printf "  1. 查看系统状态（内存 / CPU / GPU / 温度 / 风扇）\n"
     printf "  2. AI 精简模式（可恢复）\n"
     printf "  3. 模型发布（Splash）\n"
-    printf "  4. 模型下载（待开发）\n"
+    printf "  4. 模型下载（aria2）\n"
     printf "  5. GPU 温控风扇（20–100°C 动态曲线）\n"
     printf "  9. 更新工具箱\n"
     printf "  0. 退出\n"
@@ -210,7 +210,13 @@ main() {
         fi
         ;;
       4)
-        printf "\n模型下载功能尚未实现。\n"
+        if [ ! -f "$SCRIPT_DIR/lib/model-download.py" ]; then
+          printf '\n模型下载模块文件缺失：%s\n' "$SCRIPT_DIR/lib/model-download.py"
+        elif ! command -v python3 >/dev/null 2>&1; then
+          printf '\n模型下载需要 Python 3。\n'
+        else
+          python3 "$SCRIPT_DIR/lib/model-download.py"
+        fi
         pause
         ;;
       5)
