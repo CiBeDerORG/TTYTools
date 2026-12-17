@@ -94,5 +94,49 @@ class ModelDownloadTest(unittest.TestCase):
         self.assertIn("rpc-secret=secret", config)
 
 
+    @unittest.skipUnless(shutil.which("aria2c"), "aria2c not installed")
+    def test_real_aria2_download_promotes_complete_shards(self):
+        import functools
+        import http.server
+        import socket
+        import threading
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            root, remote = base / "repository", base / "remote"
+            root.mkdir()
+            remote.mkdir()
+            names = [f"model-Q4_K_M-{i:05d}-of-00002.gguf" for i in (1, 2)]
+            for i, name in enumerate(names):
+                (remote / name).write_bytes((f"weights-{i}" * 1000).encode())
+            files = [hf.manifest_file(entry(name, (remote / name).read_bytes()), name)
+                     for name in names]
+            handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=str(remote))
+            server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", 0))
+                    port = sock.getsockname()[1]
+                identity = {"uuid": "test", "relative": "models"}
+                cfg = dict(queue.DEFAULTS, port=port)
+                with patch.object(queue, "ROOT", base / "state"), \
+                        patch.object(queue, "repository_identity", return_value=identity), \
+                        patch.object(queue, "mounted_repository", return_value=root), \
+                        patch.object(queue, "settings", return_value=cfg), \
+                        patch.object(hf, "token", return_value=""), \
+                        patch.object(hf, "resolve_url", side_effect=lambda base, repo, rev, name: f"http://127.0.0.1:{server.server_port}/{name}"):
+                    tid = queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL)
+                    queue.run_task(queue.get_task(tid))
+                    self.assertEqual(queue.get_task(tid)["state"], "complete")
+                    dest = root / "author/model/Q4_K_M"
+                    self.assertTrue(queue.verify_directory(dest, files))
+                    self.assertFalse(queue.staging(root, queue.get_task(tid)).exists())
+            finally:
+                server.shutdown()
+                server.server_close()
+                thread.join(timeout=5)
+
+
 if __name__ == "__main__":
     unittest.main()
