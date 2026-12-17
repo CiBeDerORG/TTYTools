@@ -5,7 +5,9 @@ import re
 import subprocess
 from pathlib import PurePosixPath
 from urllib.parse import quote, urlencode, urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
+from urllib.error import HTTPError
+from urllib.parse import urljoin
 
 OFFICIAL = "https://huggingface.co"
 KEYCHAIN = "org.cibeder.ttytools.huggingface"
@@ -181,3 +183,27 @@ def verify_file(path, entry, hashes=True):
         for chunk in iter(lambda: stream.read(4 * 1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest() == digest
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def authorized_url(url, auth):
+    """Resolve one authenticated Hub redirect without sending its token to a CDN."""
+    if urlsplit(url).netloc != "huggingface.co":
+        raise ValueError("仅官方 Hugging Face 支持 Token")
+    header = "Authorization: Bearer " + auth
+    opener = build_opener(NoRedirect())
+    req = Request(url, method="HEAD", headers={"Authorization": "Bearer " + auth})
+    try:
+        with opener.open(req, timeout=30):
+            return url, header
+    except HTTPError as exc:
+        if exc.code not in (301, 302, 303, 307, 308):
+            raise RuntimeError("Hugging Face 授权失败，HTTP " + str(exc.code)) from None
+        location = urljoin(url, exc.headers["Location"])
+        if urlsplit(location).scheme != "https":
+            raise ValueError("拒绝非 HTTPS 下载重定向")
+        return location, ""
