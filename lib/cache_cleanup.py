@@ -152,6 +152,7 @@ def run_cleanup(path, command, warning):
         return
     if safe_cache(path) != path:
         raise RuntimeError("缓存路径已变化")
+    idle(path)
     before = shutil.disk_usage(path).free
     subprocess.run(command, check=True)
     report(before, path)
@@ -178,9 +179,18 @@ def hf_hub():
         return
     hf = installed("hf")
     subprocess.run([hf, "cache", "ls", "--cache-dir", str(hub)], check=True)
-    target = input("输入要移除的完整缓存仓库 ID（如 model/作者/模型，回车返回）：").strip()
-    if not target:
+    ids = query([hf, "cache", "ls", "--cache-dir", str(hub), "-q"]).splitlines()
+    if not ids:
+        print("没有可清理的缓存仓库。")
         return
+    for index, repo_id in enumerate(ids, 1):
+        print(f"  {index}. {repo_id}")
+    choice = input("选择缓存仓库编号（0 返回）：").strip()
+    if choice in ("", "0"):
+        return
+    if not choice.isdigit() or not 1 <= int(choice) <= len(ids):
+        raise ValueError("无效缓存仓库编号")
+    target = ids[int(choice)-1].strip()
     if not re.fullmatch(r"(?:model|dataset|space|kernel)/[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?", target):
         raise ValueError("请输入列表中完整的仓库 ID，不支持通配符或批量删除")
     if any(part in (".", "..") for part in target.split("/")):
@@ -238,9 +248,91 @@ def java_info():
     print("仅查看：Gradle 使用内置周期清理；Maven 本地仓库可能含未发布的本地构建产物，不自动删除。")
 
 
+def easy_log_paths():
+    root = Path(os.environ.get("SOFTWARE_ROOT") or "/opt/software").expanduser()
+    if not root.is_absolute() or root == Path("/") or ".." in root.parts:
+        raise ValueError("无效 Easy 项目 SOFTWARE_ROOT")
+    agent = Path.home().resolve() / "Library/Application Support/EasyHostAgent"
+    state = root / "deploy/state"
+    # Exact filenames from the macOS deploy installer and update diagnostics.
+    return [agent / "agent.stdout.log", agent / "agent.stderr.log",
+            state / "easyhostagent-macos-lifecycle.log",
+            state / "easyhostagent-update.stdout.log", state / "easyhostagent-update.stderr.log"]
+
+
+def log_identity(path):
+    if path.resolve() != path:
+        raise ValueError(f"日志路径包含符号链接：{path}")
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+        raise ValueError(f"不是当前用户独立的普通日志文件：{path}")
+    return info.st_dev, info.st_ino
+
+
+def clear_log(path, identity):
+    if log_identity(path) != identity:
+        raise RuntimeError("日志文件已发生变化")
+    # Preserve the inode for launchd's open stdout/stderr descriptors.
+    fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != identity or info.st_nlink != 1 or not stat.S_ISREG(info.st_mode):
+            raise RuntimeError("日志文件已发生变化")
+        os.ftruncate(fd, 0)
+    finally:
+        os.close(fd)
+
+
+def easy_logs():
+    candidates = []
+    for path in easy_log_paths():
+        try:
+            identity = log_identity(path)
+            info = path.stat()
+            candidates.append((path, identity, info.st_blocks * 512))
+        except FileNotFoundError:
+            continue
+        except (ValueError, OSError) as exc:
+            print(f"跳过日志：{exc}")
+    if not candidates:
+        print("没有发现可清理的 Easy 本地日志。")
+    else:
+        for i, (path, _, size) in enumerate(candidates, 1):
+            print(f"  {i}. {path} · {common.format_size(size)}")
+        print(f"日志合计占用约：{common.format_size(sum(row[2] for row in candidates))}")
+        print("清理时保留日志文件本身，EasyHostAgent 不重启；正在更新时的部署日志会跳过。")
+        choice = input("选择日志编号（A 全部，0 返回）：").strip().lower()
+        if choice in ("", "0"):
+            return
+        if choice == "a":
+            selected = candidates
+        elif choice.isdigit() and 1 <= int(choice) <= len(candidates):
+            selected = [candidates[int(choice)-1]]
+        else:
+            raise ValueError("无效日志编号")
+        if not confirm("确认清空所选 Easy 日志内容（历史诊断信息将丢失）"):
+            return
+        for path, identity, _ in selected:
+            try:
+                if path.name not in ("agent.stdout.log", "agent.stderr.log"):
+                    result = subprocess.run(["/usr/sbin/lsof", "-nP", "-F", "p", str(path)],
+                                            capture_output=True, text=True)
+                    if result.returncode not in (0, 1) or result.stdout.strip() or result.stderr.strip():
+                        print(f"跳过正在使用或无法确认状态的部署日志：{path}")
+                        continue
+                before = shutil.disk_usage(path).free
+                clear_log(path, identity)
+                print(f"已清空：{path}")
+                report(before, path)
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"日志清理失败：{path}：{exc}")
+    print("EasyNetTopo 容器日志由 Docker 管理，不直接删除或截断 Docker 内部日志。")
+    print("查看：docker logs --tail 100 easynettopo")
+
+
 def menu():
     actions = {"1": brew_downloads, "2": hf_xet, "3": hf_hub, "4": pip_cache,
-               "5": npm_cache, "6": uv_cache, "7": pnpm_cache, "8": go_cache, "9": java_info}
+               "5": npm_cache, "6": uv_cache, "7": pnpm_cache, "8": go_cache, "9": java_info, "10": easy_logs}
     while True:
         print("\n========== 缓存清除 ==========")
         print("  1. Homebrew 下载缓存")
@@ -252,6 +344,7 @@ def menu():
         print("  7. pnpm 未引用包存储")
         print("  8. Go 构建/测试缓存")
         print("  9. 查看 Maven / Gradle 占用")
+        print("  10. 清理 Easy 项目日志")
         print("  0. 返回")
         try:
             choice = input("请选择：").strip()
