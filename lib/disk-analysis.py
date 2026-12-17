@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 
 import model_repository as common
+import cache_cleanup
 
 DATA_VOLUME = Path("/System/Volumes/Data")
 THREADS = 8
@@ -230,12 +231,16 @@ def menu():
         print("  4. 分析外置模型仓库")
         print("  5. 分析 Splash 缓存")
         print("  6. 自定义分析目录")
+        print("  7. 缓存清除")
         print("  9. 清理废纸篓")
         print("  0. 返回主菜单")
         try:
             choice = input("请选择：").strip()
             if choice in ("", "0"):
                 return 0
+            if choice == "7":
+                cache_cleanup.menu()
+                continue
             if choice == "9":
                 clean_trash()
                 continue
@@ -255,7 +260,7 @@ def menu():
             elif choice == "6":
                 directory = custom_directory()
             else:
-                print("无效选项，请输入 0–6 或 9。")
+                print("无效选项，请输入 0–7 或 9。")
                 continue
             if directory is None:
                 continue
