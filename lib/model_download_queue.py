@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 from urllib.request import Request, build_opener, ProxyHandler
 import model_download_hf as hf
+import model_repository as common
 
 ROOT = Path.home() / ".config/ttytools/aria2"
 LOG = Path.home() / "Library/Logs/TTYTools/aria2.log"
@@ -22,6 +23,7 @@ AGENT = "org.cibeder.ttytools.model-download"
 DEFAULTS = {"endpoint": hf.OFFICIAL, "concurrent": 3, "connections": 16,
             "port": 6800, "limit": "0"}
 STOP = False
+ACTIVE = {"starting", "downloading", "verifying", "pausing", "cancelling"}
 
 
 class DiskUnavailable(RuntimeError):
@@ -29,10 +31,7 @@ class DiskUnavailable(RuntimeError):
 
 
 def publish_module():
-    spec = importlib.util.spec_from_file_location("model_publish", Path(__file__).resolve().with_name("model-publish.py"))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+    return common.repository_module()
 
 
 def prepare():
@@ -101,13 +100,20 @@ def get_task(task_id):
 def update(task_id, **changes):
     with lock("queue"):
         t = get_task(task_id)
+        # A worker progress update must not erase a pending user request.
+        if t["desired"] != "run" and changes.get("state") in ACTIVE:
+            changes.pop("state", None)
         t.update(changes, updated=time.time())
         write_json(task_path(task_id), t)
         return t
 
 
 def log(task, message):
-    print(time.strftime("%Y-%m-%d %H:%M:%S"), "[model-download]", task["id"], message, flush=True)
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), "INFO [MODEL_DOWNLOAD] [taskId=" + task["id"] + "]", message, flush=True)
+    try:
+        common.get_logger("MODEL_DOWNLOAD").info("[taskId=%s] %s", task["id"], message)
+    except OSError:
+        pass
 
 
 def repository_identity():
@@ -188,7 +194,12 @@ def enqueue(repo, revision, quant, files, base):
         for p in (ROOT / "tasks").glob("*.json"):
             old = read_json(p)
             if (old["repository"], old["repo"], old["quant"]) == (identity, repo, quant) and old["state"] != "complete":
-                print("已有对应任务：" + old["id"])
+                if old["state"] in ("paused", "failed", "cancelled"):
+                    old.update(desired="run", state="queued", error="", speed=0, updated=time.time())
+                    write_json(p, old)
+                    print("恢复已有任务：" + old["id"])
+                else:
+                    print("已有对应任务：" + old["id"])
                 return old["id"]
         write_json(task_path(t["id"]), t)
     return t["id"]
@@ -284,6 +295,7 @@ def run_task(task):
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             raise DiskUnavailable("下载期间外置磁盘不可访问") from exc
     config = settings()
+    log(task, "开始处理量化模型 " + task["repo"] + "/" + task["quant"])
     secret = secrets.token_hex(32)
     conf = ROOT / "aria2.conf"
     with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
@@ -331,6 +343,8 @@ def run_task(task):
             gids = {}
             auth = hf.token() if task["endpoint"] == hf.OFFICIAL else ""
             for file in pending:
+                if STOP or get_task(task_id)["desired"] != "run":
+                    return
                 guard()
                 url = hf.resolve_url(task["endpoint"], task["repo"], task["revision"], file["remote"])
                 options = {"dir": ".", "out": file["name"]}
@@ -366,6 +380,7 @@ def run_task(task):
     if STOP or get_task(task_id)["desired"] != "run":
         return
     update(task_id, state="verifying", speed=0)
+    log(task, "文件下载完成，正在校验")
     guard()
     if ({p.name for p in stage.iterdir()} != {f["name"] for f in task["files"]}
             or not verify_directory(stage, task["files"])):
@@ -385,6 +400,7 @@ def run_task(task):
         os.rename(stage, dest)
         latest.update(state="complete", done=task["total"], speed=0, updated=time.time())
         write_json(task_path(task_id), latest)
+    log(task, "模型已入库")
 
 
 def request_stop(signum, frame):
@@ -392,48 +408,69 @@ def request_stop(signum, frame):
     STOP = True
 
 
+def settle(task_id):
+    with lock("queue"):
+        t = get_task(task_id)
+        if t["state"] == "complete":
+            return
+        if t["desired"] == "pause":
+            t.update(state="paused", speed=0)
+        elif t["desired"] == "cancel":
+            t.update(state="cancelled", speed=0)
+        elif t["state"] in ACTIVE:
+            t.update(state="queued", speed=0)
+        else:
+            return
+        t["updated"] = time.time()
+        write_json(task_path(task_id), t)
+
+
+def claim(task_id):
+    with lock("queue"):
+        t = get_task(task_id)
+        if t["desired"] != "run" or t["state"] not in ("queued", "waiting_disk"):
+            return None
+        t.update(state="starting", updated=time.time(), error="", speed=0)
+        write_json(task_path(task_id), t)
+        return t
+
+
 def worker():
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
     with lock("worker", blocking=False):
+        # Reconcile unfinished states after the previous worker has exited.
+        for task in tasks():
+            if task["state"] in ACTIVE:
+                settle(task["id"])
         while not STOP:
             candidates = [t for t in tasks() if t["desired"] == "run" and
-                          t["state"] in ("queued", "downloading", "verifying", "waiting_disk")]
-            if not candidates:
-                time.sleep(3)
-                continue
-            for task in candidates:
+                          t["state"] in ("queued", "waiting_disk")]
+            for candidate in candidates:
                 if STOP:
                     break
-                if get_task(task["id"])["desired"] != "run":
+                task = claim(candidate["id"])
+                if task is None:
                     continue
                 try:
-                    mounted_repository(task["repository"])
-                except (OSError, RuntimeError, ValueError, KeyError):
-                    update(task["id"], state="waiting_disk", speed=0, error="外置磁盘未挂载或不可访问")
-                    continue
-                try:
-                    run_task(task)
+                    try:
+                        mounted_repository(task["repository"])
+                    except (OSError, RuntimeError, ValueError, KeyError) as exc:
+                        raise DiskUnavailable("外置磁盘未挂载或不可访问") from exc
+                    if not STOP and get_task(task["id"])["desired"] == "run":
+                        run_task(task)
                 except DiskUnavailable as exc:
-                    log(task, str(exc))
                     update(task["id"], state="waiting_disk", speed=0, error=str(exc))
                 except Exception as exc:
-                    # Do not log URLs, headers, or credentials from HTTP exceptions.
                     message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
                     if "https://" in message or "Bearer " in message:
                         message = "下载请求失败"
                     log(task, message)
                     update(task["id"], state="failed", speed=0, error=message)
                 finally:
-                    latest = get_task(task["id"])
-                    if latest["state"] != "complete":
-                        if latest["desired"] == "pause":
-                            update(task["id"], state="paused", speed=0)
-                        elif latest["desired"] == "cancel":
-                            update(task["id"], state="cancelled", speed=0)
-                        elif STOP and latest["state"] in ("downloading", "verifying"):
-                            update(task["id"], state="queued", speed=0)
-            time.sleep(3)
+                    settle(task["id"])
+            if not STOP:
+                time.sleep(3)
 
 
 def request(task_id, action):
@@ -441,14 +478,61 @@ def request(task_id, action):
         t = get_task(task_id)
         if t["state"] == "complete" or (t["state"] == "cancelled" and action != "run"):
             raise ValueError("任务已经结束")
+        active = t["state"] in ACTIVE
         if action == "run":
+            if t["state"] in ("pausing", "cancelling"):
+                raise ValueError("任务正在停止，请稍后再继续")
+            if active:
+                return
             t.update(desired="run", state="queued", error="", speed=0)
         elif action in ("pause", "cancel"):
-            t.update(desired=action, state="paused" if action == "pause" else "cancelled", speed=0)
+            state = ("pausing" if action == "pause" else "cancelling") if active else (
+                "paused" if action == "pause" else "cancelled")
+            t.update(desired=action, state=state, speed=0)
         else:
             raise ValueError("无效任务操作")
         t["updated"] = time.time()
         write_json(task_path(task_id), t)
+
+
+def cleanup_task(task_id):
+    """Remove only a stopped task's own hidden staging directory and record."""
+    with lock("queue"):
+        t = get_task(task_id)
+        if t["state"] not in ("paused", "failed", "cancelled", "complete"):
+            raise ValueError("请先停止任务，等待停止完成后再清理")
+        if t["state"] != "complete":
+            root = mounted_repository(t["repository"], mount_if_needed=False)
+            stage = staging(root, t)
+            if stage.resolve() != stage or stage.parent.resolve() != stage.parent:
+                raise ValueError("临时目录路径异常，拒绝清理")
+            if stage.exists():
+                if stage.stat().st_dev != root.stat().st_dev:
+                    raise ValueError("临时目录不在选定外置磁盘")
+                shutil.rmtree(stage)
+        task_path(task_id).unlink()
+
+
+def check_batch_space(root, identity, repo, selected):
+    """Reserve space for unfinished tasks and newly selected quantizations."""
+    existing = tasks()
+    reserved = 0
+    keys = set()
+    for t in existing:
+        if t["repository"] != identity or t["state"] in ("complete", "cancelled"):
+            continue
+        keys.add((t["repo"], t["quant"]))
+        reserved += max(0, t["total"] - t.get("done", 0))
+    for quant, files in selected.items():
+        if (repo, quant) in keys:
+            continue
+        if verify_directory(root / repo / quant, files, hashes=False):
+            continue
+        reserved += sum(f["size"] for f in files)
+    free = shutil.disk_usage(root).free
+    if reserved > free:
+        raise ValueError(f"外置盘空间不足：待下载约 {common.format_size(reserved)}，可用 {common.format_size(free)}")
+    return reserved, free
 
 
 def agent_path():
