@@ -63,8 +63,10 @@ class ModelPublishTests(unittest.TestCase):
                     patch.object(model_publish, "local_models_dir", return_value=local), \
                     patch.object(model_publish, "repository_path", return_value=external), \
                     patch.object(model_publish, "ensure_splash_cache_idle"), \
+                    patch.object(model_publish.splash_process, "stop_splash") as stop, \
                     patch("builtins.input", return_value="y"):
                 model_publish.clean_splash_cache()
+            stop.assert_called_once()
             self.assertEqual(list(cache.iterdir()), [])
             self.assertEqual(original.read_bytes(), b"keep")
             self.assertTrue(external.is_dir())
@@ -85,6 +87,7 @@ class ModelPublishTests(unittest.TestCase):
             with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
                     patch.object(model_publish, "repository_path", return_value=None), \
                     patch.object(model_publish, "local_models_dir", return_value=root / "local"), \
+                    patch.object(model_publish.splash_process, "stop_splash"), \
                     patch.object(model_publish, "ensure_splash_cache_idle", side_effect=RuntimeError("busy")), \
                     patch("builtins.input", return_value="y"):
                 model_publish.clean_splash_cache()
@@ -106,11 +109,13 @@ class ModelPublishTests(unittest.TestCase):
                     patch.object(model_publish, "repository_path", return_value=external), \
                     patch.object(model_publish, "active_repository", return_value=external), \
                     patch.object(model_publish, "process_uses_path", return_value=False), \
-                    patch.object(model_publish, "ensure_splash_cache_idle"):
+                    patch.object(model_publish, "ensure_splash_cache_idle"), \
+                    patch.object(model_publish.splash_process, "stop_splash") as stop:
                 for answer in ("", "n", "CLEAN"):
                     with patch("builtins.input", return_value=answer):
                         model_publish.clean_splash_cache()
                     self.assertTrue((cache / "cached.gguf").exists())
+                stop.assert_not_called()
                 with patch("builtins.input", side_effect=["1", "n"]):
                     model_publish.uninstall_model()
                 self.assertTrue((local / relative).exists())
@@ -118,6 +123,51 @@ class ModelPublishTests(unittest.TestCase):
                     model_publish.uninstall_model()
                 self.assertFalse((local / relative).exists())
                 self.assertTrue((external / relative / "model-Q4_K_M.gguf").exists())
+
+    def test_cache_retained_when_splash_shutdown_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache = root / "cache"
+            cache.mkdir()
+            weights = cache / "weights"
+            weights.write_bytes(b"keep")
+            with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
+                    patch.object(model_publish, "repository_path", return_value=None), \
+                    patch.object(model_publish, "local_models_dir", return_value=root / "local"), \
+                    patch.object(model_publish.splash_process, "stop_splash", side_effect=RuntimeError("busy")), \
+                    patch.object(model_publish, "ensure_splash_cache_idle") as idle, \
+                    patch("builtins.input", return_value="y"):
+                model_publish.clean_splash_cache()
+                idle.assert_not_called()
+            self.assertTrue(weights.exists())
+
+    def test_splash_shutdown_escalates_only_identified_process(self):
+        import os
+        import signal
+        proc = model_publish.splash_process
+        identity = (os.getuid(), "/Applications/Splash.app/Contents/MacOS/Splash", "Splash")
+        alive = {12345: identity}
+        signals = []
+
+        def send(pid, sig):
+            signals.append((pid, sig))
+            if sig == signal.SIGKILL:
+                alive.clear()
+
+        with patch.object(proc, "list_processes", side_effect=lambda: dict(alive)), \
+                patch.object(proc.os, "kill", side_effect=send), \
+                patch.object(proc.time, "sleep"), \
+                patch.object(proc.time, "monotonic", side_effect=[0, 4, 4, 4]):
+            proc.stop_splash()
+        self.assertEqual(signals, [(12345, signal.SIGTERM), (12345, signal.SIGKILL)])
+
+    def test_splash_process_matching_ignores_unrelated_arguments(self):
+        proc = model_publish.splash_process
+        self.assertTrue(proc.is_splash_process("/Applications/Splash.app/Contents/MacOS/Splash", "Splash"))
+        self.assertTrue(proc.is_splash_process("/opt/homebrew/bin/splash", "splash serve"))
+        self.assertTrue(proc.is_splash_process("/usr/bin/python3", "/usr/bin/python3 /Users/test/Library/Application Support/Splash/install/launcher.py serve --port 8000"))
+        self.assertFalse(proc.is_splash_process("/bin/cat", "cat /Applications/Splash.app/Contents/Info.plist"))
+        self.assertFalse(proc.is_splash_process("/usr/bin/python3", "python3 unrelated.py --model splash"))
 
     def test_repository_default_path_is_the_external_model_disk_location(self):
         self.assertEqual(
