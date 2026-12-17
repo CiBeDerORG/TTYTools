@@ -49,7 +49,7 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
 2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
 3. **Model publishing** — upgrade Splash, select a model from an external repository, select a quantization, reuse or copy it into the configurable local model library, then launch it through `start-splash.sh`; uninstall requires a matching intact repository copy.
-4. **Model downloading** — planned, not implemented yet.
+4. **Model downloading** — search Hugging Face, select quantizations, and download complete model groups into the external library with aria2.
 5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
 9. **Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink; restart the toolbox after a successful update. No forced reset or branch switching.
 0. **Exit**
@@ -83,6 +83,18 @@ The SMB share definition is stored in `~/.config/ttytools/model-smb-share.json` 
 For headless account setup, menu item **6. Initialize / check Mac SMB authentication** offers an explicit opt-in flow: it enables the legacy `SMB-NT` password-hash type through `pwpolicy`, then invokes `dscl` without a password argument so macOS prompts directly in the terminal. The user must re-enter the existing Mac account password as the password to apply; the secret is never passed in argv or saved by TTYTools. This legacy hash setup is not documented as a supported Apple automation API and must be validated on the target macOS release. Apple warns that Windows file-sharing passwords may be stored less securely; use this only on a trusted LAN. If the local macOS release rejects the legacy command, TTYTools reports the failure rather than attempting undocumented database edits.
 
 After setup, use menu item **7. Test local SMB login** to validate the current account against the local SMB server. Windows connects using `\\<Mac-LAN-IP>\\<share-name>` and the Mac account credentials. TTYTools never opens firewall ports or configures router port forwarding.
+
+## Model downloading (aria2)
+
+Menu 4 supports Hugging Face search and repository URLs/IDs, selection of one or more quantizations, persistent task management (pause/resume/retry/cancel), download settings and background service management. Install `aria2` with `brew install aria2` or use the menu's installation prompt. Python 3 is used for metadata, JSON-RPC and task management; aria2 is the only model-file transfer engine.
+
+The destination is the external repository configured in menu 3. Downloads require a mounted, verified external disk under `/Volumes`. Each task pins the selected Hub commit SHA, records the volume UUID, groups all GGUF shards of one quantization (or a root-level MLX checkpoint), and preserves original filenames. Ambiguous or incomplete GGUF groups are not offered. A single unambiguous vision projector is included; repositories with multiple projectors may require manual selection outside this first release.
+
+Data is written to `<repository>/.ttytools-downloads/<task-id>/` and promoted to `<repository>/<author>/<model>/<quantization>/` only after expected files, sizes, available hashes and model structure pass verification. Existing nonmatching destinations are never overwritten. Partial downloads are not visible to the publishing menu. The worker uses disk UUID checks and directory descriptors to avoid creating a substitute mount directory; avoid forcibly ejecting an active disk. If the disk is unavailable, the task waits or can be retried after reconnection.
+
+The user LaunchAgent `org.cibeder.ttytools.model-download` runs the queue independently of the interactive terminal while the macOS user launchd domain exists. It processes one quantization task at a time, with up to three concurrent files by default and 16 connections per file. aria2 RPC is loopback-only, protected by a random secret; the configured port defaults to 6800. Resume uses durable task manifests and aria2's per-file .aria2 control files rather than a shared session file. Cancellation preserves partial data; use retry to resume it. The service can be stopped explicitly; queued tasks and partial downloads are retained.
+
+Settings and task manifests live in `~/.config/ttytools/aria2/` and service logs in `~/Library/Logs/TTYTools/aria2.log`. Optional Hugging Face credentials are stored in macOS Keychain, used only for the official endpoint; HTTPS mirrors are configurable without forwarding those credentials. Configuration changes apply to the next task. Real Mac LaunchAgent, disk mounting, Keychain and gated-repository downloads require on-device validation.
 
 ## GPU fan control
 
