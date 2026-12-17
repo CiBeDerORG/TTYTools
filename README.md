@@ -51,8 +51,15 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 3. **Model publishing** — upgrade Splash, select a model from an external repository, select a quantization, reuse or copy it into the configurable local model library, then launch it through `start-splash.sh`; uninstall requires a matching intact repository copy.
 4. **Model downloading** — search Hugging Face, select quantizations, and download complete model groups into the external library with aria2.
 5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
+6. **Disk space analysis** — inspect internal/external disks, configured model libraries, Splash model cache and custom folders using ncdu in read-only mode.
 9. **Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink; restart the toolbox after a successful update. No forced reset or branch switching.
 0. **Exit**
+
+## Disk space analysis
+
+Menu 6 uses [ncdu](https://dev.yorhel.nl/ncdu), with an optional Homebrew installation prompt (`brew install ncdu`). Select the internal data volume, a mounted external disk, the configured internal/external model repository, the Splash model cache, or a custom absolute directory. External model repository analysis reuses the existing volume UUID and mount logic.
+
+Scans use `--ignore-config -x -r -r` so they stay on the selected filesystem, cannot delete files and cannot spawn a shell. When supported by the installed ncdu release, eight scanner threads are enabled. Older releases omit the thread argument. Internal data-volume scans offer optional administrator privileges; macOS Full Disk Access may still be needed. The tool does not request administrative privileges for other directory scans. Press `q` to return to the menu.
 
 ## Model publishing
 
