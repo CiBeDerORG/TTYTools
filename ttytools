@@ -164,6 +164,18 @@ update_toolbox() {
     printf '更新失败：请检查上方 Git 输出。本地修改不会被强制覆盖。\n' >&2
     return 1
   fi
+  # Ask only our download worker to exit gracefully; launchd reloads it.
+  # Splash and all other running services are deliberately left alone.
+  if [ "$(uname -s)" = "Darwin" ]; then
+    local download_agent="user/$(id -u)/org.cibeder.ttytools.model-download"
+    if /bin/launchctl print "$download_agent" >/dev/null 2>&1; then
+      if /bin/launchctl kill SIGTERM "$download_agent"; then
+        printf '已请求下载服务保存断点并重新加载；不会停止 Splash。\n'
+      else
+        printf '下载服务重新加载请求失败，请在下载服务管理中手动重启。\n' >&2
+      fi
+    fi
+  fi
   printf '\nTTYTools 更新成功。\n'
 }
 
