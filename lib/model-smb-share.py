@@ -151,7 +151,7 @@ def initialize_smb_user_auth() -> bool:
     print("密码不会传入命令行参数，也不会保存到 TTYTools 配置或日志。")
     print("\n安全说明：SMB-NT 属于较旧的兼容认证哈希，Apple 提醒 Windows 文件共享密码")
     print("可能以较弱方式保存。只建议在可信任的家庭/局域网启用。")
-    if input("\n输入 ENABLE SMB AUTH 确认继续：").strip() != "ENABLE SMB AUTH":
+    if input("\n确认启用 SMB 用户认证？[y/N]：").strip().casefold() not in ("y", "yes"):
         print("已取消。")
         return False
     if not sudo_ready():
