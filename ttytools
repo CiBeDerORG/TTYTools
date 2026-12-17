@@ -7,7 +7,30 @@ set -u
 
 APP_NAME="TTYTools"
 APP_VERSION="0.7.0"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# Resolve the entry script itself, not just its containing directory.
+# macOS readlink does not support GNU readlink -f.
+resolve_script_dir() {
+  local source="$1" directory target hops=0
+  while [ -L "$source" ]; do
+    if [ "$hops" -ge 40 ]; then
+      printf 'TTYTools：软链接层级过多：%s\n' "$source" >&2
+      return 1
+    fi
+    directory="$(cd -P -- "$(dirname "$source")" && pwd -P)" || return 1
+    target="$(readlink "$source")" || return 1
+    case "$target" in
+      /*) source="$target" ;;
+      *) source="$directory/$target" ;;
+    esac
+    hops=$((hops + 1))
+  done
+  [ -f "$source" ] || return 1
+  (cd -P -- "$(dirname "$source")" && pwd -P)
+}
+SCRIPT_DIR="$(resolve_script_dir "${BASH_SOURCE[0]}")" || {
+  printf 'TTYTools：无法定位工具箱真实安装目录。\n' >&2
+  exit 1
+}
 
 if [ -f "$SCRIPT_DIR/lib/optimization.sh" ]; then
   . "$SCRIPT_DIR/lib/optimization.sh"
@@ -181,4 +204,6 @@ main() {
   done
 }
 
-main "$@"
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+  main "$@"
+fi
