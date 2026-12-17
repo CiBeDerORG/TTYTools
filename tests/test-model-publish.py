@@ -48,16 +48,58 @@ class ModelPublishTests(unittest.TestCase):
             self.assertFalse(stage.exists())
 
 
+    def test_clean_splash_cache_preserves_repositories_and_symlink_target(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache, local, external = root / "cache", root / "local", root / "external"
+            for directory in (cache, local, external):
+                directory.mkdir()
+            original = local / "model.gguf"
+            original.write_bytes(b"keep")
+            (cache / "link").symlink_to(original)
+            (cache / ".resolved").mkdir()
+            (cache / ".resolved" / "weights").write_bytes(b"cached")
+            with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
+                    patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "repository_path", return_value=external), \
+                    patch.object(model_publish, "ensure_splash_cache_idle"), \
+                    patch("builtins.input", return_value="CLEAN"):
+                model_publish.clean_splash_cache()
+            self.assertEqual(list(cache.iterdir()), [])
+            self.assertEqual(original.read_bytes(), b"keep")
+            self.assertTrue(external.is_dir())
+
+    def test_clean_cache_refuses_overlap_or_running_splash(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            cache = root / "cache"
+            cache.mkdir()
+            weights = cache / "weights"
+            weights.write_bytes(b"keep")
+            with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
+                    patch.object(model_publish, "repository_path", return_value=None), \
+                    patch.object(model_publish, "local_models_dir", return_value=cache / "models"), \
+                    patch("builtins.input", return_value="CLEAN"):
+                model_publish.clean_splash_cache()
+            self.assertTrue(weights.exists())
+            with patch.object(model_publish, "splash_cache_dir", return_value=cache), \
+                    patch.object(model_publish, "repository_path", return_value=None), \
+                    patch.object(model_publish, "local_models_dir", return_value=root / "local"), \
+                    patch.object(model_publish, "ensure_splash_cache_idle", side_effect=RuntimeError("busy")), \
+                    patch("builtins.input", return_value="CLEAN"):
+                model_publish.clean_splash_cache()
+            self.assertTrue(weights.exists())
+
     def test_repository_default_path_is_the_external_model_disk_location(self):
         self.assertEqual(
             model_publish.DEFAULT_REPOSITORY_PATH,
-            Path("/Volumes/爱国者1T/模型"),
+            Path("/Volumes/爱国者1T/models"),
         )
         self.assertEqual(model_publish.DEFAULT_REPOSITORY_VOLUME_NAME, "爱国者1T")
 
     def test_ask_path_selects_and_persists_mounted_default_repository(self):
         with tempfile.TemporaryDirectory() as temporary:
-            default_path = Path(temporary) / "模型"
+            default_path = Path(temporary) / "models"
             default_path.mkdir()
             config_path = Path(temporary) / "model-repository.path"
             with patch.object(
@@ -90,7 +132,7 @@ class ModelPublishTests(unittest.TestCase):
     def test_default_repository_mounts_external_volume_before_returning_path(self):
         with tempfile.TemporaryDirectory() as temporary:
             mount_root = Path(temporary) / "爱国者1T"
-            repository = mount_root / "模型"
+            repository = mount_root / "models"
             repository.mkdir(parents=True)
             volume_info = {
                 "DeviceIdentifier": "disk4s2",
@@ -112,7 +154,7 @@ class ModelPublishTests(unittest.TestCase):
     def test_default_repository_uses_existing_mount_without_remounting(self):
         with tempfile.TemporaryDirectory() as temporary:
             mount_root = Path(temporary) / "爱国者1T"
-            repository = mount_root / "模型"
+            repository = mount_root / "models"
             repository.mkdir(parents=True)
             volume_info = {
                 "DeviceIdentifier": "disk4s2",
