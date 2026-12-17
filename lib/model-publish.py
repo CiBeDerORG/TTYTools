@@ -23,7 +23,7 @@ import model_repository as common
 
 CONFIG_DIR = common.CONFIG_DIR
 REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
-DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/模型")
+DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/models")
 DEFAULT_REPOSITORY_VOLUME_NAME = "爱国者1T"
 DISKUTIL = "/usr/sbin/diskutil"
 DEFAULT_LOCAL_MODELS = common.DEFAULT_LOCAL_MODELS
@@ -444,7 +444,7 @@ def resolve_volume_repository(volume_name: str, relative: Path,
         raise RuntimeError(
             f"外置磁盘已挂载：{mount_root}\n"
             f"但模型仓库目录不存在：{repository}\n"
-            "请确认硬盘内存在「模型」文件夹。"
+            f"请确认硬盘内存在「{relative}」文件夹。"
         )
     return repository.resolve()
 
@@ -1032,6 +1032,93 @@ def upgrade_splash() -> None:
     print("Splash 升级流程完成。")
 
 
+def splash_cache_dir() -> Path:
+    return Path.home() / "Library/Application Support/Splash/models"
+
+
+def validate_splash_cache(cache: Path) -> None:
+    if cache.is_symlink() or cache.resolve() != cache or not cache.is_dir():
+        raise ValueError("Splash 缓存目录不存在或包含符号链接")
+    for root in (local_models_dir(), repository_path()):
+        if root is None:
+            continue
+        root = root.resolve()
+        if root == cache or root in cache.parents or cache in root.parents:
+            raise ValueError("Splash 缓存与已配置模型仓库重叠，拒绝清理")
+    # Do not traverse mounted volumes or dereference symlinks.
+    device = cache.stat().st_dev
+    for current, dirs, files in os.walk(cache, followlinks=False, onerror=lambda exc: (_ for _ in ()).throw(exc)):
+        for name in dirs + files:
+            path = Path(current) / name
+            if not path.is_symlink() and (path.lstat().st_dev != device or os.path.ismount(path)):
+                raise ValueError(f"缓存中包含其他挂载点：{path}")
+
+
+def ensure_splash_cache_idle(cache: Path) -> None:
+    processes = subprocess.run(["/bin/ps", "-axww", "-o", "command="],
+                               capture_output=True, text=True, check=True)
+    for line in processes.stdout.splitlines():
+        command = line.strip()
+        if (re.search(r"(?:^|/|\s)Splash\.app/Contents/", command, re.I)
+                or re.search(r"(?:^|/|\s)splash(?:\s|$)", command, re.I)
+                or ("/install/launcher.py serve " in command)
+                or ("-m server.server" in command and "Splash/" in command)):
+            raise RuntimeError("检测到 Splash 正在运行，请先退出 Splash.app 或停止推理，再清理缓存。")
+    # Also protect files held by processes whose command line does not identify Splash.
+    opened = subprocess.run(["/usr/sbin/lsof", "-nP", "-F", "p", "+D", str(cache)],
+                            capture_output=True, text=True, check=False)
+    if opened.returncode not in (0, 1) or opened.stderr.strip():
+        raise RuntimeError("无法确认缓存文件未被占用，已取消清理")
+    if opened.stdout.strip():
+        raise RuntimeError("缓存文件正在被进程使用，已取消清理")
+
+
+def cache_allocated_bytes(cache: Path) -> int:
+    total = 0
+    seen = set()
+    for current, dirs, files in os.walk(cache, followlinks=False, onerror=lambda exc: (_ for _ in ()).throw(exc)):
+        for name in dirs + files:
+            stat = (Path(current) / name).lstat()
+            identity = (stat.st_dev, stat.st_ino)
+            if identity not in seen:
+                total += stat.st_blocks * 512
+                seen.add(identity)
+    return total
+
+
+def clean_splash_cache() -> None:
+    cache = splash_cache_dir()
+    try:
+        if not cache.exists() and not cache.is_symlink():
+            print("Splash 模型缓存不存在，无需清理。")
+            return
+        validate_splash_cache(cache)
+        if not any(cache.iterdir()):
+            print("Splash 模型缓存为空。")
+            return
+        ensure_splash_cache_idle(cache)
+        allocated = cache_allocated_bytes(cache)
+        print(f"\nSplash 模型缓存：{cache}")
+        print(f"缓存占用约：{common.format_size(allocated)}")
+        print("仅清理此目录内的缓存文件，不清理已配置模型仓库、Splash 设置、钥匙串或运行日志。")
+        print("缓存中可能包含未备份的模型，删除后可能需要重新下载。APFS 共享块或快照可能影响实际释放空间。")
+        if input("输入 CLEAN 确认清理（其他输入取消）：").strip() != "CLEAN":
+            print("已取消清理。")
+            return
+        validate_splash_cache(cache)
+        ensure_splash_cache_idle(cache)
+        before = shutil.disk_usage(cache).free
+        for child in cache.iterdir():
+            if child.is_symlink() or not child.is_dir():
+                child.unlink()
+            else:
+                shutil.rmtree(child)
+        after = shutil.disk_usage(cache).free
+        print(f"缓存清理完成。磁盘可用空间增加：{common.format_size(max(0, after - before))}（当前可用：{common.format_size(after)}）。")
+    except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+        print(f"缓存清理未完成：{exc}")
+
+
 def main() -> int:
     if sys.platform != "darwin":
         print("模型发布功能目前仅支持 macOS。")
@@ -1064,6 +1151,7 @@ def main() -> int:
         print("  2. 发布模型")
         print("  3. 卸载模型")
         print("  4. 模型仓库")
+        print("  5. 清理 Splash 缓存")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1076,8 +1164,10 @@ def main() -> int:
             uninstall_model()
         elif choice == "4":
             model_repository_menu()
+        elif choice == "5":
+            clean_splash_cache()
         else:
-            print("无效选项，请输入 0–4。")
+            print("无效选项，请输入 0–5。")
 
 
 if __name__ == "__main__":
