@@ -265,14 +265,14 @@ def repository_path() -> Path | None:
 def save_repository_path(path: Path) -> None:
     validate_distinct_roots(local_models_dir(), path)
     REPOSITORY_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-    REPOSITORY_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
-    os.chmod(REPOSITORY_CONFIG, 0o600)
-    # Store stable volume identity so a changed /Volumes mount name is harmless.
+    # Verify the new volume before replacing the previously saved path.
     metadata = REPOSITORY_CONFIG.with_suffix(".volume.json")
-    if metadata.exists():
-        metadata.unlink()
     if sys.platform == "darwin" and len(path.parts) >= 3 and path.parts[:2] == ("/", "Volumes"):
         remember_repository_volume(path)
+    elif metadata.exists():
+        metadata.unlink()
+    REPOSITORY_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
+    os.chmod(REPOSITORY_CONFIG, 0o600)
 
 
 
