@@ -61,6 +61,8 @@ Menu 6 uses [ncdu](https://dev.yorhel.nl/ncdu), with an optional Homebrew instal
 
 Scans use `--ignore-config -x --enable-delete --confirm-delete --disable-shell` so they stay on the selected filesystem, support deletion with confirmation, and cannot spawn a shell. Press `d` to delete a selected file or directory permanently (not via Trash). ncdu does not perform TTYTools model backup or running-process safety checks. Administrator scans also enable deletion with elevated privileges; use caution. When supported by the installed ncdu release, eight scanner threads are enabled. Older releases omit the thread argument. Internal data-volume scans offer optional administrator privileges; macOS Full Disk Access may still be needed. The tool does not request administrative privileges for other directory scans. Press `q` to return to the menu.
 
+Disk analysis option **9. Empty Trash** permanently removes the contents of the current user's `~/.Trash` after displaying allocated size and receiving `[y/N]` confirmation. It retains the Trash directory, does not follow symlinks, does not clear other mounted disks' `.Trashes`, and requires no ncdu installation. It reports the change in available disk space and any items that could not be removed. macOS may require Full Disk Access; the operation does not automatically elevate privileges. APFS snapshots or shared blocks can reduce actual recovered space.
+
 ## Model publishing
 
 Menu 3 uses the same directory layout for both the external repository and local model library:
