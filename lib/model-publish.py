@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 import model_repository as common
+import splash_process
 
 CONFIG_DIR = common.CONFIG_DIR
 REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
@@ -1055,15 +1056,8 @@ def validate_splash_cache(cache: Path) -> None:
 
 
 def ensure_splash_cache_idle(cache: Path) -> None:
-    processes = subprocess.run(["/bin/ps", "-axww", "-o", "command="],
-                               capture_output=True, text=True, check=True)
-    for line in processes.stdout.splitlines():
-        command = line.strip()
-        if (re.search(r"(?:^|/|\s)Splash\.app/Contents/", command, re.I)
-                or re.search(r"(?:^|/|\s)splash(?:\s|$)", command, re.I)
-                or ("/install/launcher.py serve " in command)
-                or ("-m server.server" in command and "Splash/" in command)):
-            raise RuntimeError("检测到 Splash 正在运行，请先退出 Splash.app 或停止推理，再清理缓存。")
+    if splash_process.list_processes():
+        raise RuntimeError("检测到 Splash 仍在运行，已取消清理")
     # Also protect files held by processes whose command line does not identify Splash.
     opened = subprocess.run(["/usr/sbin/lsof", "-nP", "-F", "p", "+D", str(cache)],
                             capture_output=True, text=True, check=False)
@@ -1096,15 +1090,17 @@ def clean_splash_cache() -> None:
         if not any(cache.iterdir()):
             print("Splash 模型缓存为空。")
             return
-        ensure_splash_cache_idle(cache)
         allocated = cache_allocated_bytes(cache)
         print(f"\nSplash 模型缓存：{cache}")
         print(f"缓存占用约：{common.format_size(allocated)}")
         print("仅清理此目录内的缓存文件，不清理已配置模型仓库、Splash 设置、钥匙串或运行日志。")
         print("缓存中可能包含未备份的模型，删除后可能需要重新下载。APFS 共享块或快照可能影响实际释放空间。")
-        if input("确认清理 Splash 模型缓存？[y/N]：").strip().casefold() not in ("y", "yes"):
+        print("确认后会关闭 Splash.app 和推理进程，正在进行的推理将中断。")
+        if input("确认关闭 Splash 并清理模型缓存？[y/N]：").strip().casefold() not in ("y", "yes"):
             print("已取消清理。")
             return
+        validate_splash_cache(cache)
+        splash_process.stop_splash()
         validate_splash_cache(cache)
         ensure_splash_cache_idle(cache)
         before = shutil.disk_usage(cache).free
