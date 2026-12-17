@@ -266,7 +266,8 @@ class ModelPublishTests(unittest.TestCase):
     def test_saved_custom_repository_is_remounted(self):
         saved = Path("/Volumes/CustomSSD/models")
         mounted = Path("/Volumes/CustomSSD 1/models")
-        with patch.object(model_publish, "repository_path", return_value=saved), \
+        with patch.object(model_publish.sys, "platform", "linux"), \
+                patch.object(model_publish, "repository_path", return_value=saved), \
                 patch.object(model_publish, "local_models_dir", return_value=Path("/tmp/local")), \
                 patch.object(Path, "is_dir", return_value=False), \
                 patch.object(model_publish, "resolve_volume_repository", return_value=mounted) as mount:
@@ -336,6 +337,38 @@ class ModelPublishTests(unittest.TestCase):
                 (folder / "model.gguf").write_bytes(b"weights")
             self.assertEqual(model_publish.quantization_entries(source.parent, repo, local),
                              [(source, False)])
+
+
+    def test_saved_volume_uuid_takes_priority_over_mount_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "model-repository.path"
+            saved = Path("/Volumes/SSD/models")
+            config.write_text(str(saved) + "\n", encoding="utf-8")
+            config.with_suffix(".volume.json").write_text(json.dumps({
+                "saved_path": str(saved), "uuid": "A-B-C",
+                "name": "SSD", "relative": "models",
+            }), encoding="utf-8")
+            info = {"VolumeUUID": "A-B-C", "Internal": False, "DeviceIdentifier": "disk4s2"}
+            mounted = Path("/Volumes/SSD 1/models")
+            with patch.object(model_publish, "REPOSITORY_CONFIG", config), \
+                    patch.object(model_publish.sys, "platform", "darwin"), \
+                    patch.object(model_publish, "local_models_dir", return_value=Path("/tmp/local")), \
+                    patch.object(model_publish, "diskutil_plist", return_value=info) as disk, \
+                    patch.object(model_publish, "resolve_volume_repository", return_value=mounted) as mount:
+                self.assertEqual(model_publish.active_repository(), mounted)
+                disk.assert_called_once_with("info", "-plist", "A-B-C")
+                mount.assert_called_once_with("SSD", Path("models"), info)
+
+    def test_incomplete_version_is_not_counted_as_loaded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo, local = base / "repo", base / "local"
+            source = repo / "author" / "Model" / "Q8"
+            source.mkdir(parents=True)
+            (source / "model-00001-of-00002.gguf").write_bytes(b"weights")
+            self.assertEqual(model_publish.quantization_entries(source.parent, repo, local),
+                             [(source, False)])
+            self.assertFalse(model_publish.valid_quantization(source))
 
 
 if __name__ == "__main__":
