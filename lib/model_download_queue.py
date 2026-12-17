@@ -408,7 +408,7 @@ def request_stop(signum, frame):
     STOP = True
 
 
-def settle(task_id):
+def settle(task_id, outcome=None, error=""):
     with lock("queue"):
         t = get_task(task_id)
         if t["state"] == "complete":
@@ -417,6 +417,8 @@ def settle(task_id):
             t.update(state="paused", speed=0)
         elif t["desired"] == "cancel":
             t.update(state="cancelled", speed=0)
+        elif outcome:
+            t.update(state=outcome, error=error, speed=0)
         elif t["state"] in ACTIVE:
             t.update(state="queued", speed=0)
         else:
@@ -452,6 +454,7 @@ def worker():
                 task = claim(candidate["id"])
                 if task is None:
                     continue
+                outcome, error = None, ""
                 try:
                     try:
                         mounted_repository(task["repository"])
@@ -460,15 +463,15 @@ def worker():
                     if not STOP and get_task(task["id"])["desired"] == "run":
                         run_task(task)
                 except DiskUnavailable as exc:
-                    update(task["id"], state="waiting_disk", speed=0, error=str(exc))
+                    outcome, error = "waiting_disk", str(exc)
                 except Exception as exc:
                     message = str(exc) if isinstance(exc, (RuntimeError, ValueError)) else type(exc).__name__
                     if "https://" in message or "Bearer " in message:
                         message = "下载请求失败"
                     log(task, message)
-                    update(task["id"], state="failed", speed=0, error=message)
+                    outcome, error = "failed", message
                 finally:
-                    settle(task["id"])
+                    settle(task["id"], outcome, error)
             if not STOP:
                 time.sleep(3)
 
@@ -519,7 +522,7 @@ def check_batch_space(root, identity, repo, selected):
     reserved = 0
     keys = set()
     for t in existing:
-        if t["repository"] != identity or t["state"] in ("complete", "cancelled"):
+        if t["repository"] != identity or t["state"] == "complete" or (t["state"] == "cancelled" and (t["repo"] != repo or t["quant"] not in selected)):
             continue
         keys.add((t["repo"], t["quant"]))
         reserved += max(0, t["total"] - t.get("done", 0))
