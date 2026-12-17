@@ -247,5 +247,129 @@ class ModelPublishTests(unittest.TestCase):
             self.assertTrue(any("缺少 00002" in issue for issue in issues))
 
 
+    def test_local_directory_configuration_and_overlap(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo = base / "repository"
+            repo.mkdir()
+            config = base / "local.path"
+            local = base / "local"
+            with patch.object(model_publish, "LOCAL_MODELS_CONFIG", config), \
+                    patch.object(model_publish, "repository_path", return_value=repo):
+                model_publish.save_local_models_dir(local)
+                self.assertEqual(model_publish.local_models_dir(), local)
+                self.assertTrue(local.is_dir())
+                with self.assertRaises(ValueError):
+                    model_publish.save_local_models_dir(repo / "nested")
+                self.assertEqual(model_publish.local_models_dir(), local)
+
+    def test_saved_custom_repository_is_remounted(self):
+        saved = Path("/Volumes/CustomSSD/models")
+        mounted = Path("/Volumes/CustomSSD 1/models")
+        with patch.object(model_publish.sys, "platform", "linux"), \
+                patch.object(model_publish, "repository_path", return_value=saved), \
+                patch.object(model_publish, "local_models_dir", return_value=Path("/tmp/local")), \
+                patch.object(Path, "is_dir", return_value=False), \
+                patch.object(model_publish, "resolve_volume_repository", return_value=mounted) as mount:
+            self.assertEqual(model_publish.active_repository(), mounted)
+            mount.assert_called_once_with("CustomSSD", Path("models"))
+
+    def test_model_list_orders_full_partial_and_unloaded_by_author_and_model(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import shutil
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo, local = base / "repo", base / "local"
+            for author, model, variants in [
+                ("a", "Same", ("Q4", "Q8")),
+                ("z", "Same", ("Q4", "Q8")),
+                ("b", "Same", ("Q4",)),
+            ]:
+                for quant in variants:
+                    version = repo / author / model / quant
+                    version.mkdir(parents=True)
+                    (version / "model.gguf").write_bytes(b"weights")
+            shutil.copytree(repo / "z", local / "z")
+            shutil.copytree(repo / "b" / "Same" / "Q4", local / "b" / "Same" / "Q4")
+            # Add an unloaded version to b to exercise the partial state.
+            version = repo / "b" / "Same" / "Q8"
+            version.mkdir()
+            (version / "model.gguf").write_bytes(b"weights")
+            output = StringIO()
+            with patch.object(model_publish, "local_models_dir", return_value=local):
+                with redirect_stdout(output):
+                    rows = model_publish.show_repo_models(repo)
+            self.assertEqual([str(row.relative_to(repo)) for row in rows],
+                             ["z/Same", "b/Same", "a/Same"])
+            self.assertIn("[已装载 2/2]", output.getvalue())
+            self.assertIn("[部分装载 1/2]", output.getvalue())
+            self.assertIn("[未装载 0/2]", output.getvalue())
+
+    def test_copy_only_selected_quantization_and_verify_manifest(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo, local = base / "repo", base / "local"
+            for quant in ("Q4", "Q8"):
+                version = repo / "author" / "Model" / quant
+                version.mkdir(parents=True)
+                for shard in (1, 2):
+                    (version / f"model-{shard:05d}-of-00002.gguf").write_bytes(b"weights")
+            source = repo / "author" / "Model" / "Q8"
+            with patch.object(model_publish.shutil, "which", return_value=None):
+                destination = model_publish.copy_quantization(source, repo, local)
+            self.assertEqual(destination, local / "author" / "Model" / "Q8")
+            self.assertTrue(model_publish.is_loaded(source, destination))
+            self.assertFalse((local / "author" / "Model" / "Q4").exists())
+            (destination / "model-00002-of-00002.gguf").unlink()
+            self.assertFalse(model_publish.is_loaded(source, destination))
+            self.assertIsNone(model_publish.copy_quantization(source, repo, local))
+            self.assertTrue((source / "model-00002-of-00002.gguf").exists())
+
+    def test_same_name_different_author_does_not_match(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo, local = base / "repo", base / "local"
+            source = repo / "author-a" / "Same" / "Q4"
+            other = local / "author-b" / "Same" / "Q4"
+            for folder in (source, other):
+                folder.mkdir(parents=True)
+                (folder / "model.gguf").write_bytes(b"weights")
+            self.assertEqual(model_publish.quantization_entries(source.parent, repo, local),
+                             [(source, False)])
+
+
+    def test_saved_volume_uuid_takes_priority_over_mount_name(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            config = Path(temporary) / "model-repository.path"
+            saved = Path("/Volumes/SSD/models")
+            config.write_text(str(saved) + "\n", encoding="utf-8")
+            config.with_suffix(".volume.json").write_text(json.dumps({
+                "saved_path": str(saved), "uuid": "A-B-C",
+                "name": "SSD", "relative": "models",
+            }), encoding="utf-8")
+            info = {"VolumeUUID": "A-B-C", "Internal": False, "DeviceIdentifier": "disk4s2"}
+            mounted = Path("/Volumes/SSD 1/models")
+            with patch.object(model_publish, "REPOSITORY_CONFIG", config), \
+                    patch.object(model_publish.sys, "platform", "darwin"), \
+                    patch.object(model_publish, "local_models_dir", return_value=Path("/tmp/local")), \
+                    patch.object(model_publish, "diskutil_plist", return_value=info) as disk, \
+                    patch.object(model_publish, "resolve_volume_repository", return_value=mounted) as mount:
+                self.assertEqual(model_publish.active_repository(), mounted)
+                disk.assert_called_once_with("info", "-plist", "A-B-C")
+                mount.assert_called_once_with("SSD", Path("models"), info)
+
+    def test_incomplete_version_is_not_counted_as_loaded(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            base = Path(temporary).resolve()
+            repo, local = base / "repo", base / "local"
+            source = repo / "author" / "Model" / "Q8"
+            source.mkdir(parents=True)
+            (source / "model-00001-of-00002.gguf").write_bytes(b"weights")
+            self.assertEqual(model_publish.quantization_entries(source.parent, repo, local),
+                             [(source, False)])
+            self.assertFalse(model_publish.valid_quantization(source))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

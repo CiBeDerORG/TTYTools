@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import errno
+import filecmp
 import json
 import os
 import plistlib
@@ -21,7 +22,8 @@ REPOSITORY_CONFIG = CONFIG_DIR / "model-repository.path"
 DEFAULT_REPOSITORY_PATH = Path("/Volumes/爱国者1T/模型")
 DEFAULT_REPOSITORY_VOLUME_NAME = "爱国者1T"
 DISKUTIL = "/usr/sbin/diskutil"
-APP_SUPPORT = Path.home() / "Library" / "Application Support" / "Splash"
+DEFAULT_LOCAL_MODELS = Path.home() / "AI" / "models"
+LOCAL_MODELS_CONFIG = CONFIG_DIR / "model-local.path"
 PRUNE_DIRS = {
     ".git", ".cache", ".locks", "blobs", "refs", "datasets",
     "__pycache__", "draft", "drafts", "mtp", "dflash", "hub",
@@ -35,22 +37,60 @@ QUANT_FOLDER = re.compile(r"(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F
 SHARD_PART = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 
 
-def splash_data_dir() -> Path:
-    configured = os.environ.get("SPLASH_DATA_DIR", "").strip()
-    if not configured:
-        return APP_SUPPORT
-    path = Path(os.path.expanduser(configured))
+def local_models_dir() -> Path:
+    try:
+        value = LOCAL_MODELS_CONFIG.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        value = ""
+    path = Path(value).expanduser() if value else DEFAULT_LOCAL_MODELS
     if not path.is_absolute():
-        raise ValueError("SPLASH_DATA_DIR 必须是绝对路径：" + configured)
-    return path
+        raise ValueError("内置模型目录必须是绝对路径")
+    return path.resolve()
 
 
-def splash_models_dir() -> Path:
-    return splash_data_dir() / "models"
+def validate_distinct_roots(local: Path, repository: Path | None) -> None:
+    if repository is None:
+        return
+    local, repository = local.resolve(), repository.resolve()
+    if local == repository or local in repository.parents or repository in local.parents:
+        raise ValueError("内置模型目录和外置模型仓库不能相同或互相包含")
 
 
-def managed_models_dir() -> Path:
-    return splash_models_dir() / "TTYTools"
+def save_local_models_dir(path: Path) -> None:
+    path = path.expanduser().resolve()
+    validate_distinct_roots(path, repository_path())
+    path.mkdir(parents=True, exist_ok=True)
+    if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
+        raise ValueError("内置模型目录不可读写：" + str(path))
+    LOCAL_MODELS_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    LOCAL_MODELS_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
+    os.chmod(LOCAL_MODELS_CONFIG, 0o600)
+
+
+def ask_local_models_dir() -> None:
+    print("\n========== 设置内置模型目录 ==========")
+    print(f"当前目录：{local_models_dir()}")
+    print(f"  1. 默认目录（{DEFAULT_LOCAL_MODELS}）")
+    print("  2. 自定义目录")
+    print("  0. 返回")
+    choice = input("请选择 [1/2/0]：").strip()
+    if choice == "1":
+        path = DEFAULT_LOCAL_MODELS
+    elif choice == "2":
+        raw = input("请输入内置模型目录（回车取消）：").strip()
+        if not raw:
+            return
+        path = Path(os.path.expandvars(raw)).expanduser()
+        if not path.is_absolute():
+            print("请输入绝对路径。")
+            return
+    else:
+        return
+    try:
+        save_local_models_dir(path)
+        print(f"内置模型目录已保存：{path.resolve()}（原有模型不会自动迁移）")
+    except (OSError, ValueError) as exc:
+        print(f"设置失败：{exc}")
 
 
 def normalize_name(value: str) -> str:
@@ -175,7 +215,7 @@ def _target_label(model_name: str, variant: str | None, path: Path) -> str:
     return f"{model_name} [GGUF{suffix} · {path.name}]"
 
 
-def model_directories(repository: Path) -> list[Path]:
+def child_directories(repository: Path) -> list[Path]:
     if not repository.is_dir():
         return []
     # Materialize the iterator here so permission errors are raised at the
@@ -186,6 +226,11 @@ def model_directories(repository: Path) -> list[Path]:
          if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")),
         key=lambda path: path.name.casefold(),
     )
+
+
+def model_directories(repository: Path) -> list[Path]:
+    return [model for author in child_directories(repository)
+            for model in child_directories(author)]
 
 
 def report_repository_access_error(repository: Path, error: OSError) -> None:
@@ -218,7 +263,14 @@ def repository_path() -> Path | None:
 
 
 def save_repository_path(path: Path) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    validate_distinct_roots(local_models_dir(), path)
+    REPOSITORY_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+    # Verify the new volume before replacing the previously saved path.
+    metadata = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    if sys.platform == "darwin" and len(path.parts) >= 3 and path.parts[:2] == ("/", "Volumes"):
+        remember_repository_volume(path)
+    elif metadata.exists():
+        metadata.unlink()
     REPOSITORY_CONFIG.write_text(str(path) + "\n", encoding="utf-8")
     os.chmod(REPOSITORY_CONFIG, 0o600)
 
@@ -339,16 +391,33 @@ def find_external_volume(volume_name: str) -> dict[str, Any]:
     )
 
 
-def resolve_default_repository_path() -> Path:
-    """Discover and mount the configured external volume before using its model folder."""
-    volume = find_external_volume(DEFAULT_REPOSITORY_VOLUME_NAME)
+def remember_repository_volume(path: Path) -> None:
+    mount = Path(*path.parts[:3])
+    info = diskutil_plist("info", "-plist", str(mount))
+    uuid = info.get("VolumeUUID")
+    if not uuid or not volume_is_external(info) or not info.get("MountPoint"):
+        raise RuntimeError("无法确认模型仓库外置卷的 UUID")
+    relative = path.relative_to(Path(str(info["MountPoint"])).resolve())
+    metadata = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    metadata.write_text(json.dumps({
+        "saved_path": str(path), "uuid": uuid,
+        "name": info.get("VolumeName", mount.name), "relative": str(relative),
+    }, ensure_ascii=False) + "\n", encoding="utf-8")
+    os.chmod(metadata, 0o600)
+
+
+def resolve_volume_repository(volume_name: str, relative: Path,
+                              volume: dict[str, Any] | None = None) -> Path:
+    """Discover and mount an external volume and resolve its repository directory."""
+    if volume is None:
+        volume = find_external_volume(volume_name)
     identifier = volume.get("DeviceIdentifier")
     if not isinstance(identifier, str) or not re.fullmatch(r"disk[0-9]+s[0-9]+", identifier):
         raise RuntimeError("已找到外置卷，但 diskutil 未返回有效的卷标识符。")
 
     mount_point = volume.get("MountPoint")
     if not mount_point or not Path(str(mount_point)).is_dir():
-        print(f"正在挂载外置磁盘「{DEFAULT_REPOSITORY_VOLUME_NAME}」({identifier})……")
+        print(f"正在挂载外置磁盘「{volume_name}」({identifier})……")
         result = run_diskutil("mount", identifier)
         if result.returncode and os.geteuid() != 0:
             # Mounting normally works as the logged-in user. Retry with sudo only
@@ -366,7 +435,7 @@ def resolve_default_repository_path() -> Path:
 
     if not mount_point:
         raise RuntimeError(
-            f"外置磁盘「{DEFAULT_REPOSITORY_VOLUME_NAME}」已执行挂载命令，"
+            f"外置磁盘「{volume_name}」已执行挂载命令，"
             "但 diskutil 没有返回挂载点。"
         )
 
@@ -374,7 +443,9 @@ def resolve_default_repository_path() -> Path:
     if not mount_root.is_dir():
         raise RuntimeError(f"磁盘挂载点不可访问：{mount_root}")
 
-    repository = mount_root / DEFAULT_REPOSITORY_PATH.name
+    repository = mount_root / relative
+    if relative.is_absolute() or ".." in relative.parts or not repository.resolve().is_relative_to(mount_root.resolve()):
+        raise RuntimeError("模型仓库路径超出外置磁盘挂载点")
     if not repository.is_dir():
         raise RuntimeError(
             f"外置磁盘已挂载：{mount_root}\n"
@@ -382,6 +453,42 @@ def resolve_default_repository_path() -> Path:
             "请确认硬盘内存在「模型」文件夹。"
         )
     return repository.resolve()
+
+
+def resolve_default_repository_path() -> Path:
+    return resolve_volume_repository(DEFAULT_REPOSITORY_VOLUME_NAME, Path(DEFAULT_REPOSITORY_PATH.name))
+
+
+def active_repository() -> Path:
+    """Use the last saved repository, mounting its external volume when necessary."""
+    saved = repository_path()
+    if saved is None:
+        raise ValueError("尚未设置模型仓库，请先进入「模型仓库」设置路径")
+    metadata_path = REPOSITORY_CONFIG.with_suffix(".volume.json")
+    if sys.platform == "darwin" and metadata_path.is_file():
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        if metadata.get("saved_path") == str(saved):
+            info = diskutil_plist("info", "-plist", metadata["uuid"])
+            if info.get("VolumeUUID") != metadata["uuid"] or not volume_is_external(info):
+                raise RuntimeError("上次选择的外置磁盘 UUID 无法验证")
+            repository = resolve_volume_repository(
+                metadata["name"], Path(metadata["relative"]), info)
+            validate_distinct_roots(local_models_dir(), repository)
+            return repository
+    if saved.is_dir():
+        repository = saved.resolve()
+    elif saved == DEFAULT_REPOSITORY_PATH:
+        repository = resolve_default_repository_path()
+    elif len(saved.parts) >= 3 and saved.parts[:2] == ("/", "Volumes"):
+        repository = resolve_volume_repository(saved.parts[2], Path(*saved.parts[3:]))
+    else:
+        raise ValueError(f"模型仓库不可访问：{saved}")
+    validate_distinct_roots(local_models_dir(), repository)
+    if sys.platform == "darwin" and len(repository.parts) >= 3 and repository.parts[:2] == ("/", "Volumes"):
+        # Upgrade legacy path-only configuration on its first successful mount.
+        save_repository_path(repository)
+    return repository
+
 
 def ask_path() -> Path | None:
     print("\n========== 设置模型仓库 ==========")
@@ -398,7 +505,11 @@ def ask_path() -> Path | None:
         except RuntimeError as exc:
             print("默认模型仓库设置失败：" + str(exc))
             return None
-        save_repository_path(path)
+        try:
+            save_repository_path(path)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"设置失败：{exc}")
+            return None
         print(f"模型仓库已设置为默认位置：{path}")
         return path
     if choice != "2":
@@ -415,31 +526,70 @@ def ask_path() -> Path | None:
                 print("提示：该路径不在 /Volumes 下，请确认它确实位于外置磁盘。")
                 if input("仍然使用该路径？[y/N]：").strip().casefold() not in ("y", "yes"):
                     continue
-            save_repository_path(path)
+            try:
+                save_repository_path(path)
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"设置失败：{exc}")
+                continue
             print(f"模型仓库已保存：{path}")
             return path
         print("目录不存在或当前无法访问，请确认外置磁盘已挂载。")
 
 
+def file_manifest(folder: Path) -> dict[str, int]:
+    """Compare relative file names and sizes without reading large weight files."""
+    validate_copy_source(folder)
+    return {str(path.relative_to(folder)): path.stat().st_size
+            for path in folder.rglob("*") if path.is_file()}
+
+
+def valid_quantization(folder: Path) -> bool:
+    return (folder.is_dir() and folder.resolve() == folder
+            and not check_model_folder(folder))
+
+
+def is_loaded(source: Path, destination: Path) -> bool:
+    try:
+        return (valid_quantization(source) and valid_quantization(destination)
+                and file_manifest(source) == file_manifest(destination))
+    except (OSError, ValueError):
+        return False
+
+
+def quantization_entries(model: Path, repository: Path, local: Path) -> list[tuple[Path, bool]]:
+    entries = [(version, is_loaded(version, local / version.relative_to(repository)))
+               for version in child_directories(model)]
+    return sorted(entries, key=lambda item: (not item[1], item[0].name.casefold()))
+
+
 def show_repo_models(repository: Path) -> list[Path]:
+    local = local_models_dir()
     try:
         folders = model_directories(repository)
+        rows = []
+        for folder in folders:
+            versions = quantization_entries(folder, repository, local)
+            if not versions:
+                continue
+            loaded = sum(state for _, state in versions)
+            total = len(versions)
+            rank = 0 if loaded == total else 1 if loaded else 2
+            rows.append((rank, folder, loaded, total))
+        rows.sort(key=lambda row: (row[0], str(row[1].relative_to(repository)).casefold()))
     except OSError as exc:
         report_repository_access_error(repository, exc)
         return []
-    if not folders:
-        print("仓库为空，或没有可访问的模型文件夹。")
-        return folders
+    if not rows:
+        print("仓库中没有符合 作者/模型/量化版本 结构的有效模型。")
+        return []
+    print("\n========== 选择模型 ==========")
     print(f"模型仓库：{repository}")
-    for index, folder in enumerate(folders, 1):
-        try:
-            targets = scan_targets(folder)
-        except OSError as exc:
-            report_repository_access_error(folder, exc)
-            continue
-        state = f"{len(targets)} 个可发布模型项" if targets else "未识别到 GGUF/MLX 模型文件"
-        print(f"  {index:2d}. {folder.name}  [{state}]")
-    return folders
+    print(f"内置模型目录：{local}")
+    states = ("已装载", "部分装载", "未装载")
+    for index, (rank, folder, loaded, total) in enumerate(rows, 1):
+        print(f"  {index:2d}. {folder.relative_to(repository)}  [{states[rank]} {loaded}/{total}]")
+    print("   0. 返回")
+    return [row[1] for row in rows]
 
 
 def select_number(items: list[Any], prompt: str, label) -> Any | None:
@@ -466,33 +616,7 @@ def select_target(targets: list[dict[str, Any]]) -> dict[str, Any] | None:
     return select_number(targets, "选择要发布的模型项（0 返回）：", lambda x: x["label"])
 
 
-def find_internal_targets(model_name: str) -> list[dict[str, Any]]:
-    root = splash_models_dir()
-    if not root.is_dir():
-        return []
-    matches: list[dict[str, Any]] = []
-    seen: set[str] = set()
 
-    # Check the TTYTools-managed location and a same-named direct Splash folder
-    # first, then inspect Splash's resolved target cache for matching GGUF names.
-    preferred = [managed_models_dir() / model_name, root / model_name]
-    for candidate in preferred:
-        for target in scan_targets(candidate):
-            key = os.path.realpath(target["path"])
-            if key not in seen:
-                target["source"] = "Splash 内置模型目录"
-                matches.append(target)
-                seen.add(key)
-
-    for target in scan_targets(root, max_depth=12):
-        if normalize_name(target["model_name"]) != normalize_name(model_name):
-            continue
-        key = os.path.realpath(target["path"])
-        if key not in seen:
-            target["source"] = "Splash 内置模型目录"
-            matches.append(target)
-            seen.add(key)
-    return matches
 
 
 def validate_copy_source(source: Path) -> None:
@@ -531,15 +655,24 @@ def human_size(size: int) -> str:
     return f"{value:.1f} TB"
 
 
-def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
-    destination_root = managed_models_dir()
+def copy_quantization(source: Path, repository: Path, local: Path) -> Path | None:
+    relative = source.relative_to(repository)
+    if len(relative.parts) != 3:
+        print("量化版本路径必须符合 作者/模型/量化版本 格式。")
+        return None
+    validate_distinct_roots(local, repository)
+    destination = local / relative
+    if destination.resolve() != destination or source.resolve() != source:
+        print("模型路径包含符号链接，已拒绝复制。")
+        return None
+    destination_root = destination.parent
     destination_root.mkdir(parents=True, exist_ok=True)
-    destination = destination_root / model_name
+    model_name = destination.name
     if destination.exists():
-        if scan_targets(destination):
-            print(f"Splash 内置目录已存在该模型：{destination}")
+        if is_loaded(source, destination):
+            print(f"内置目录已存在该量化版本：{destination}")
             return destination
-        print(f"目标目录已存在但未识别到有效模型，为避免覆盖数据已停止：{destination}")
+        print(f"目标目录已存在但不完整或内容不匹配，为避免覆盖数据已停止：{destination}")
         return None
 
     try:
@@ -577,6 +710,8 @@ def copy_model_to_splash(source: Path, model_name: str) -> Path | None:
             shutil.copytree(source, staging, symlinks=False)
         copied_targets = scan_targets(staging)
         source_targets = scan_targets(source)
+        if not is_loaded(source, staging):
+            raise RuntimeError("复制后文件清单、大小或模型分片检查不一致")
         copied_size = folder_size(staging)
         if copied_size != size:
             raise RuntimeError(
@@ -622,35 +757,40 @@ def launch_model(target: dict[str, Any], launcher: Path) -> None:
 
 
 def publish_model(launcher: Path) -> None:
-    repository = repository_path()
-    if repository is None or not repository.is_dir():
-        print("尚未设置有效的模型仓库，请先进入「模型仓库」设置路径。")
-        return
-    folders = show_repo_models(repository)
-    selectable = [folder for folder in folders if scan_targets(folder)]
-    if not selectable:
-        return
-    folder = select_number(selectable, "\n选择要发布的模型（0 返回）：", lambda x: x.name)
-    if folder is None:
-        return
-
-    model_name = folder.name
-    print(f"\n正在 Splash 内置模型目录中查找：{model_name}")
-    internal = find_internal_targets(model_name)
-    if internal:
-        print(f"已找到 {len(internal)} 个匹配的内置模型项，不需要复制。")
-        target = select_target(internal)
-    else:
-        print("内置目录中没有找到该模型，准备复制整个仓库模型文件夹。")
-        copied = copy_model_to_splash(folder, model_name)
-        if copied is None:
+    try:
+        repository = active_repository()
+        local = local_models_dir()
+        local.mkdir(parents=True, exist_ok=True)
+        folders = show_repo_models(repository)
+        if not folders:
             return
-        targets = scan_targets(copied)
-        target = select_target(targets)
-    if target is not None:
-        print(f"\n已选择：{target['label']}")
-        print(f"模型路径：{target['path']}")
-        launch_model(target, launcher)
+        folder = select_number(folders, "\n选择模型（0 返回）：", lambda x: x.name)
+        if folder is None:
+            return
+        versions = quantization_entries(folder, repository, local)
+        print(f"\n选择量化版本：{folder.relative_to(repository)}")
+        for index, (version, loaded) in enumerate(versions, 1):
+            state = "已装载" if loaded else "未装载" if valid_quantization(version) else "文件异常"
+            print(f"  {index:2d}. {version.name}  [{state}]")
+        selected = select_number(versions, "请选择量化版本（0 返回）：", lambda x: x[0].name)
+        if selected is None:
+            return
+        version, _ = selected
+        if not valid_quantization(version):
+            print("所选量化版本不完整，请先检查外置模型文件。")
+            return
+        destination = local / version.relative_to(repository)
+        if not is_loaded(version, destination):
+            destination = copy_quantization(version, repository, local)
+        if destination is None:
+            return
+        target = select_target(scan_targets(destination))
+        if target is not None:
+            print(f"\n已选择：{target['label']}")
+            print(f"模型路径：{target['path']}")
+            launch_model(target, launcher)
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"发布模型失败：{exc}")
 
 
 def process_uses_path(path: Path) -> bool:
@@ -666,32 +806,50 @@ def process_uses_path(path: Path) -> bool:
 
 
 def uninstall_model() -> None:
-    root = managed_models_dir()
-    folders = model_directories(root)
-    if not folders:
-        print("TTYTools 管理的 Splash 内置模型目录为空。")
-        print(f"目录：{root}")
-        return
-    print(f"仅显示 TTYTools 管理的模型（不会删除 Splash 自己的缓存）：{root}")
-    for index, folder in enumerate(folders, 1):
-        print(f"  {index:2d}. {folder.name}  {human_size(folder_size(folder))}")
-    folder = select_number(folders, "选择要卸载的模型（0 返回）：", lambda x: x.name)
-    if folder is None:
-        return
-    if folder.is_symlink() or folder.parent.resolve() != root.resolve():
-        print("安全检查失败：拒绝删除管理目录以外的路径。")
-        return
-    if process_uses_path(folder):
-        print("检测到 Splash 进程命令行仍引用该模型路径，请先停止对应服务。")
-        return
-    print(f"即将删除：{folder}")
-    print(f"释放空间：约 {human_size(folder_size(folder))}")
-    confirm = input(f"输入模型名称「{folder.name}」确认删除：")
-    if confirm != folder.name:
-        print("名称不匹配，已取消。")
-        return
-    shutil.rmtree(folder)
-    print("模型已从 Splash 内置盘删除；外置仓库中的原始模型不会受影响。")
+    try:
+        root = local_models_dir()
+        repository = active_repository()
+        versions = [version for model in model_directories(root)
+                    for version in child_directories(model)
+                    if is_loaded(repository / version.relative_to(root), version)]
+        if not versions:
+            print("没有可安全卸载的内置量化版本（需要外置仓库存在完整副本）。")
+            return
+        print(f"内置模型目录：{root}")
+        for index, version in enumerate(versions, 1):
+            print(f"  {index:2d}. {version.relative_to(root)}  {human_size(folder_size(version))}")
+        version = select_number(versions, "选择要卸载的量化版本（0 返回）：", lambda x: x.name)
+        if version is None:
+            return
+        relative = version.relative_to(root)
+        if len(relative.parts) != 3 or version.resolve() != version:
+            print("安全检查失败：拒绝删除非标准路径或符号链接。")
+            return
+        if process_uses_path(version):
+            print("检测到运行进程仍引用该模型路径，请先停止对应服务。")
+            return
+        print(f"即将删除：{version}")
+        print(f"释放空间：约 {human_size(folder_size(version))}")
+        if input(f"输入「{relative}」确认删除：") != str(relative):
+            print("名称不匹配，已取消。")
+            return
+        if not is_loaded(repository / relative, version) or process_uses_path(version):
+            print("安全检查失败：模型正在使用或外置副本已变化。")
+            return
+        print("正在逐文件比对内外模型内容，确保不会删除唯一副本……")
+        filecmp.clear_cache()
+        source = repository / relative
+        if any(not filecmp.cmp(source / name, version / name, shallow=False)
+               for name in file_manifest(source)):
+            print("安全检查失败：内外模型文件内容不同，未删除。")
+            return
+        if process_uses_path(version):
+            print("模型正在使用，未删除。")
+            return
+        shutil.rmtree(version)
+        print("量化版本已卸载，外置仓库中的原始模型不会受影响。")
+    except (OSError, ValueError, RuntimeError) as exc:
+        print(f"卸载失败：{exc}")
 
 
 def check_model_folder(folder: Path) -> list[str]:
@@ -755,11 +913,12 @@ def model_repository_menu() -> None:
     while True:
         repository = repository_path()
         print("\n========== 模型仓库 ==========")
-        print(f"当前仓库：{repository if repository else '未设置'}")
-        print("  1. 设置 / 更换模型仓库")
+        print(f"内置模型目录：{local_models_dir()}")
+        print(f"外置模型仓库：{repository if repository else '未设置'}")
+        print("  1. 设置 / 更换外置模型仓库")
         print("  2. 查看仓库模型")
         print("  3. 检查模型文件完整性")
-        print("  4. （预留）")
+        print("  4. 设置 / 更换内置模型目录")
         print("  5. SMB 网络共享（无桌面模式）")
         print("  0. 返回")
         choice = input("请选择：").strip()
@@ -768,18 +927,21 @@ def model_repository_menu() -> None:
         if choice == "1":
             ask_path()
         elif choice == "2":
-            if repository and repository.is_dir():
-                show_repo_models(repository)
-            else:
-                print("请先设置有效的模型仓库。")
+            try:
+                show_repo_models(active_repository())
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"读取模型仓库失败：{exc}")
+        elif choice == "4":
+            ask_local_models_dir()
         elif choice == "5":
             manage_smb_share()
         elif choice == "3":
-            if not repository or not repository.is_dir():
-                print("请先设置有效的模型仓库。")
-                continue
             try:
+                repository = active_repository()
                 folders = model_directories(repository)
+            except (ValueError, RuntimeError) as exc:
+                print(f"读取模型仓库失败：{exc}")
+                continue
             except OSError as exc:
                 report_repository_access_error(repository, exc)
                 continue
@@ -788,17 +950,20 @@ def model_repository_menu() -> None:
                 continue
             for folder in folders:
                 try:
-                    issues = check_model_folder(folder)
-                    target_count = len(scan_targets(folder))
+                    versions = child_directories(folder)
+                    issues = (["缺少量化版本目录"] if not versions else [])
+                    for version in versions:
+                        issues.extend(f"{version.name}: {issue}" for issue in check_model_folder(version))
+                    target_count = len(versions)
                 except OSError as exc:
                     report_repository_access_error(folder, exc)
                     continue
                 if issues:
-                    print(f"\n[异常] {folder.name}")
+                    print(f"\n[异常] {folder.relative_to(repository)}")
                     for issue in issues:
                         print("  - " + issue)
                 else:
-                    print(f"[正常] {folder.name} · {target_count} 个模型项")
+                    print(f"[正常] {folder.relative_to(repository)} · {target_count} 个量化版本")
         else:
             print("无效选项。")
 
@@ -846,16 +1011,18 @@ def main() -> int:
         return 1
     launcher = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else Path("start-splash.sh").resolve()
     try:
-        models_dir = splash_models_dir()
-    except ValueError as exc:
-        print("Splash 模型目录配置错误：" + str(exc))
+        models_dir = local_models_dir()
+        validate_distinct_roots(models_dir, repository_path())
+        models_dir.mkdir(parents=True, exist_ok=True)
+    except (OSError, ValueError) as exc:
+        print("内置模型目录配置错误：" + str(exc))
         return 1
 
     while True:
         print("\n========================================")
         print("          TTYTools · 模型发布")
         print("========================================")
-        print("Splash 内置模型目录：" + str(models_dir))
+        print("内置模型目录：" + str(local_models_dir()))
         repository = repository_path()
         print("外置模型仓库：" + (str(repository) if repository else "未设置"))
         print("\n  1. 升级 Splash")

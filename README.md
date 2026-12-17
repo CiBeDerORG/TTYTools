@@ -48,18 +48,30 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
 2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
-3. **Model publishing** — upgrade Splash, select a model from an external repository, reuse a matching local Splash model or copy it into Splash's model directory, then launch it through `start-splash.sh`; uninstall only removes TTYTools-managed copies.
+3. **Model publishing** — upgrade Splash, select a model from an external repository, select a quantization, reuse or copy it into the configurable local model library, then launch it through `start-splash.sh`; uninstall requires a matching intact repository copy.
 4. **Model downloading** — planned, not implemented yet.
 5. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
 0. **Exit**
 
 ## Model publishing
 
-Menu 3 uses one top-level repository folder per model. Configure an external repository in the menu; each folder may contain one or more GGUF quantizations or an MLX checkpoint. Publishing first searches Splash's model directory (including resolved GGUF targets) by model identity. If a match exists, choose the installed target; otherwise TTYTools copies the complete repository folder into `SPLASH_DATA_DIR/models/TTYTools/` (or `~/Library/Application Support/Splash/models/TTYTools/` by default), verifies the copy, and starts the selected local target through `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes are both available.
+Menu 3 uses the same directory layout for both the external repository and local model library:
 
-When setting the repository, option **1** discovers the external volume named `爱国者1T` with `diskutil`, verifies that its backing device is external, mounts it automatically when needed, and then selects its `模型` directory (normally `/Volumes/爱国者1T/模型`). Option **2** lets you enter a custom existing folder. If multiple external volumes have the same name, the script stops rather than mounting an arbitrary one.
+```text
+<root>/
+  <author>/
+    <model>/
+      <quantization>/
+        model.gguf (or multiple GGUF shards / MLX files)
+```
 
-Uninstall is deliberately limited to the `models/TTYTools/` directory created by this feature. It never removes Splash-managed `.resolved` caches, downloaded Hub snapshots, or the external repository source. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
+The local model library defaults to `~/AI/models/`. Repository submenu option **4** lets you select the default or a custom absolute directory; the path is stored in `~/.config/ttytools/model-local.path`. Switching directories does not migrate existing data. The local and external roots must not overlap.
+
+The external repository defaults to `/Volumes/爱国者1T/模型` when selected through repository option **1**. Option **2** in the repository path selection dialog accepts a custom existing folder. The saved path is read from `~/.config/ttytools/model-repository.path` when publishing; if the saved external volume is not mounted, TTYTools discovers it with `diskutil` and attempts to mount it. The volume UUID and relative repository path are saved in `model-repository.volume.json` so subsequent mounts can follow the originally selected disk even when its mount point changes. Legacy path-only configurations are upgraded on successful access.
+
+Publishing lists models by author and model name, sorted by loaded, partially loaded, and unloaded status. A quantization is loaded only when the corresponding local directory has valid model files and matching relative file names and sizes. This is a structural integrity check, not a cryptographic hash check. Select a quantization to reuse it or copy only that version into the local library; the external original remains untouched. The selected local target is passed to `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes remain available.
+
+Uninstall removes only the selected local quantization when an intact matching external copy exists, after checking for running processes, confirming its full relative path, and comparing the actual file contents before deletion. Legacy Splash caches and old layouts are not migrated or deleted automatically. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
 
 ### Headless SMB sharing
 
