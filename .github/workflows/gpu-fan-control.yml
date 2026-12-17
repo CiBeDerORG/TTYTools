@@ -66,6 +66,12 @@ jobs:
           python3 -m py_compile lib/model-publish.py lib/model-smb-share.py tests/test-model-publish.py tests/test-model-smb-share.py
           python3 tests/test-model-publish.py
           python3 tests/test-model-smb-share.py
+      - name: Test aria2 model downloading
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y aria2
+          python3 -m py_compile lib/model-download.py lib/model_download_hf.py lib/model_download_queue.py tests/test-model-download.py
+          python3 tests/test-model-download.py
       - name: Check explicit Splash model path option
         run: |
           bash start-splash.sh --help | grep -q -- "--model-dir PATH"
