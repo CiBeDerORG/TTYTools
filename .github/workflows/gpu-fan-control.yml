@@ -31,6 +31,34 @@ jobs:
           for entry in "$root/ttytools" "$tmp/absolute" "$tmp/relative"; do
             bash -c 'source "$1"; test "$SCRIPT_DIR" = "$2" && declare -F ttytools_model_publish_menu >/dev/null && declare -F ttytools_gpu_fan_menu >/dev/null && declare -F ttytools_optimization_menu >/dev/null' _ "$entry" "$root"
           done
+      - name: Test self-update from a symlink outside the installation
+        run: |
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git init --bare --initial-branch=main "$tmp/origin.git"
+          git clone "$tmp/origin.git" "$tmp/publisher"
+          git -C "$tmp/publisher" config user.name "TTYTools CI"
+          git -C "$tmp/publisher" config user.email "ci@example.invalid"
+          cp ttytools "$tmp/publisher/ttytools"
+          git -C "$tmp/publisher" add ttytools
+          git -C "$tmp/publisher" commit -m initial
+          git -C "$tmp/publisher" push -u origin main
+          git clone "$tmp/origin.git" "$tmp/installation with spaces"
+          mkdir "$tmp/home"
+          ln -s "../installation with spaces/ttytools" "$tmp/home/ttytools"
+          printf 'updated\n' > "$tmp/publisher/update-marker"
+          git -C "$tmp/publisher" add update-marker
+          git -C "$tmp/publisher" commit -m update
+          git -C "$tmp/publisher" push
+          cd "$tmp/home"
+          bash -c 'source ./ttytools; update_toolbox'
+          test "$(cat "$tmp/installation with spaces/update-marker")" = updated
+          test ! -e "$tmp/home/update-marker"
+          git -C "$tmp/installation with spaces" checkout -b other
+          if bash -c 'source ./ttytools; update_toolbox'; then
+            echo "Self-update unexpectedly accepted a non-main branch" >&2
+            exit 1
+          fi
       - name: Test curve configuration
         run: bash tests/test-gpu-fan-control.sh
       - name: Test model publishing helpers
