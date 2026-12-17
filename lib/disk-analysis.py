@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -122,6 +123,98 @@ def scan(binary, directory, *, elevated=False):
         print(f"ncdu 已退出（状态码：{result.returncode}）；如遇权限错误，请检查完全磁盘访问权限。")
 
 
+def trash_directory():
+    return Path.home().resolve() / ".Trash"
+
+
+def trash_identity(path):
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise ValueError("废纸篓不是当前用户拥有的普通目录，已取消清理")
+    if os.path.ismount(path):
+        raise ValueError("废纸篓是独立挂载点，已取消清理")
+    return info.st_dev, info.st_ino
+
+
+def trash_usage(path, device):
+    allocated, seen = 0, set()
+    def walk_error(exc):
+        raise exc
+    for current, dirs, files in os.walk(path, followlinks=False, onerror=walk_error):
+        for name in dirs + files:
+            item = Path(current) / name
+            info = item.lstat()
+            if not stat.S_ISLNK(info.st_mode) and (
+                    info.st_dev != device or os.path.ismount(item)):
+                raise ValueError(f"废纸篓包含其他挂载点，已取消清理：{item}")
+            identity = info.st_dev, info.st_ino
+            if identity not in seen:
+                allocated += info.st_blocks * 512
+                seen.add(identity)
+    return allocated
+
+
+def clean_trash():
+    """Empty only the current user's home Trash, retaining the directory."""
+    path = trash_directory()
+    try:
+        identity = trash_identity(path)
+    except FileNotFoundError:
+        print("废纸篓不存在，无需清理。")
+        return
+    # Do not allow a configured model repository inside the cleanup target.
+    for root in (common.configured_path(common.LOCAL_MODELS_CONFIG, common.DEFAULT_LOCAL_MODELS),
+                 common.configured_path(common.REPOSITORY_CONFIG)):
+        if root is not None and (root.resolve() == path or path in root.resolve().parents):
+            raise ValueError("废纸篓包含已配置的模型仓库，已取消清理")
+    if not any(path.iterdir()):
+        print("废纸篓为空，无需清理。")
+        return
+    print(f"\n废纸篓：{path}")
+    print(f"当前占用约：{common.format_size(trash_usage(path, identity[0]))}")
+    print("仅清空当前用户的废纸篓，不清理其他磁盘的 .Trashes。文件将永久删除。")
+    if not confirm("确认清空废纸篓"):
+        print("已取消清理。")
+        return
+    if trash_identity(path) != identity:
+        raise RuntimeError("废纸篓目录已发生变化，已取消清理")
+    trash_usage(path, identity[0])
+    before = shutil.disk_usage(path).free
+    # Open the verified directory without following symlinks. All deletions
+    # are relative to this descriptor; symlink targets are never followed.
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    errors = []
+    try:
+        info = os.fstat(fd)
+        if (info.st_dev, info.st_ino) != identity:
+            raise RuntimeError("废纸篓目录已发生变化，已取消清理")
+        for name in os.listdir(fd):
+            try:
+                entry = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                if stat.S_ISDIR(entry.st_mode):
+                    if entry.st_dev != identity[0] or os.path.ismount(path / name):
+                        raise ValueError("跳过挂载点")
+                    if not shutil.rmtree.avoids_symlink_attacks:
+                        raise RuntimeError("当前 Python 不支持安全的目录删除")
+                    shutil.rmtree(name, dir_fd=fd)
+                else:
+                    os.unlink(name, dir_fd=fd)
+            except (OSError, ValueError, RuntimeError) as exc:
+                errors.append(f"{name}: {exc}")
+    finally:
+        os.close(fd)
+    after = shutil.disk_usage(path).free
+    print(f"磁盘可用空间变化：{common.format_size(max(0, after - before))}（当前可用：{common.format_size(after)}）")
+    if errors:
+        print(f"部分文件未能清理（{len(errors)} 项），请检查终端完全磁盘访问权限或文件权限。")
+        for error in errors[:10]:
+            print(f"  {error}")
+    elif any(path.iterdir()):
+        print("清理期间有新文件进入废纸篓，请再次检查。")
+    else:
+        print("废纸篓已清空。")
+
+
 def menu():
     if sys.platform != "darwin":
         print("磁盘空间分析模块仅支持 macOS。")
@@ -137,11 +230,15 @@ def menu():
         print("  4. 分析外置模型仓库")
         print("  5. 分析 Splash 缓存")
         print("  6. 自定义分析目录")
+        print("  9. 清理废纸篓")
         print("  0. 返回主菜单")
         try:
             choice = input("请选择：").strip()
             if choice in ("", "0"):
                 return 0
+            if choice == "9":
+                clean_trash()
+                continue
             elevated = False
             if choice == "1":
                 directory = DATA_VOLUME
@@ -158,7 +255,7 @@ def menu():
             elif choice == "6":
                 directory = custom_directory()
             else:
-                print("无效选项，请输入 0–6。")
+                print("无效选项，请输入 0–6 或 9。")
                 continue
             if directory is None:
                 continue
