@@ -139,6 +139,34 @@ system_monitor() {
   pause
 }
 
+update_toolbox() {
+  local root branch
+  printf '\n正在更新 TTYTools……\n'
+  printf '安装目录：%s\n' "$SCRIPT_DIR"
+  if ! command -v git >/dev/null 2>&1; then
+    printf '更新失败：未安装 Git。\n' >&2
+    return 1
+  fi
+  if ! root="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)"; then
+    printf '更新失败：安装目录不是 Git 仓库。\n' >&2
+    return 1
+  fi
+  root="$(cd -P -- "$root" && pwd -P)" || return 1
+  if [ "$root" != "$SCRIPT_DIR" ]; then
+    printf '更新失败：安装目录不是 TTYTools 仓库根目录。\n' >&2
+    return 1
+  fi
+  if ! branch="$(git -C "$SCRIPT_DIR" symbolic-ref --quiet --short HEAD)" || [ "$branch" != "main" ]; then
+    printf '更新失败：请先在安装目录切换到 main 分支。\n' >&2
+    return 1
+  fi
+  if ! git -C "$SCRIPT_DIR" pull --ff-only origin main; then
+    printf '更新失败：请检查上方 Git 输出。本地修改不会被强制覆盖。\n' >&2
+    return 1
+  fi
+  printf '\nTTYTools 更新成功。\n'
+}
+
 main() {
   init_path
 
@@ -156,9 +184,10 @@ main() {
     printf "  3. 模型发布（Splash）\n"
     printf "  4. 模型下载（待开发）\n"
     printf "  5. GPU 温控风扇（20–100°C 动态曲线）\n"
+    printf "  9. 更新工具箱\n"
     printf "  0. 退出\n"
     printf "\n"
-    read -r -p "请选择功能 [0-5]：" choice || exit 0
+    read -r -p "请选择功能 [0-5/9]：" choice || exit 0
 
     case "$choice" in
       1)
@@ -192,12 +221,20 @@ main() {
           pause
         fi
         ;;
+      9)
+        if update_toolbox; then
+          printf '按回车重新启动工具箱……\n'
+          read -r _ || exit 0
+          exec bash "$SCRIPT_DIR/ttytools" "$@"
+        fi
+        pause
+        ;;
       0|q|Q)
         printf "\n再见。\n"
         exit 0
         ;;
       *)
-        printf "\n无效选项，请输入 1、2、3、4、5 或 0。\n"
+        printf "\n无效选项，请输入 1、2、3、4、5、9 或 0。\n"
         sleep 1
         ;;
     esac
