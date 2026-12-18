@@ -141,7 +141,7 @@ def task_menu():
             continue
         t = records[int(answer) - 1]
         print(f"任务：{t['repo']}/{t['quant']}")
-        print("  1. 暂停\n  2. 继续 / 重试\n  3. 取消（保留临时文件）\n  4. 查看服务日志\n  5. 清理任务及临时文件\n  0. 返回")
+        print("  1. 暂停\n  2. 继续 / 重试\n  3. 取消（保留临时文件）\n  4. 查看服务日志\n  5. 删除任务及关联下载文件\n  0. 返回")
         choice = input("请选择：").strip()
         if choice == "1":
             queue.request(t["id"], "pause")
@@ -155,9 +155,13 @@ def task_menu():
         elif choice == "4":
             show_logs()
         elif choice == "5":
-            if input("确认清理任务记录及其临时文件？正式模型不会删除。[y/N]：").lower() == "y":
-                queue.cleanup_task(t["id"])
-                print("清理完成。")
+            print(f"将停止并删除：{t['repo']}/{t['quant']}（任务 {t['id']}）")
+            print("关联文件：该任务在外置仓库 .ttytools-downloads 中的分片及断点文件。")
+            print("已入库的正式模型不会删除。")
+            if input("确认永久删除此任务及关联下载文件？[y/N]：").strip().lower() == "y":
+                print("正在停止任务并清理文件……")
+                queue.delete_task(t["id"])
+                print("已删除任务及关联下载文件。")
 
 
 def live_progress():

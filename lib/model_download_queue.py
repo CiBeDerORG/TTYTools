@@ -511,16 +511,44 @@ def cleanup_task(task_id):
         t = get_task(task_id)
         if t["state"] not in ("paused", "failed", "cancelled", "complete"):
             raise ValueError("请先停止任务，等待停止完成后再清理")
-        if t["state"] != "complete":
-            root = mounted_repository(t["repository"], mount_if_needed=False)
-            stage = staging(root, t)
-            if stage.resolve() != stage or stage.parent.resolve() != stage.parent:
-                raise ValueError("临时目录路径异常，拒绝清理")
-            if stage.exists():
-                if stage.stat().st_dev != root.stat().st_dev:
-                    raise ValueError("临时目录不在选定外置磁盘")
-                shutil.rmtree(stage)
+        root = mounted_repository(t["repository"], mount_if_needed=False)
+        stage = staging(root, t)
+        if stage.resolve() != stage or stage.parent.resolve() != stage.parent:
+            raise ValueError("临时目录路径异常，拒绝清理")
+        if stage.exists():
+            if stage.stat().st_dev != root.stat().st_dev:
+                raise ValueError("临时目录不在选定外置磁盘")
+            shutil.rmtree(stage)
         task_path(task_id).unlink()
+
+
+def delete_task(task_id, timeout=35):
+    """Cancel one task, wait for its writer, then remove its staging and record."""
+    # Set desired=cancel under the same lock as claim(); the worker can no
+    # longer pick up a queued task after we request deletion.
+    with lock("queue"):
+        t = get_task(task_id)
+        if t["state"] != "complete":
+            active = t["state"] in ACTIVE
+            t.update(desired="cancel", state="cancelling" if active else "cancelled",
+                     speed=0, updated=time.time())
+            write_json(task_path(task_id), t)
+    if t["state"] in ACTIVE:
+        deadline = time.monotonic() + timeout
+        while True:
+            current = get_task(task_id)
+            if current["state"] not in ACTIVE:
+                break
+            if not worker_running():
+                # A crashed worker left the manifest in a transitional state.
+                settle(task_id)
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError("下载进程仍在停止，任务已标记取消；稍后再选删除")
+            time.sleep(0.2)
+    # Never delete the manifest if the external disk cannot be verified or
+    # staging deletion fails: retrying deletion then remains possible.
+    cleanup_task(task_id)
 
 
 def check_batch_space(root, identity, repo, selected):

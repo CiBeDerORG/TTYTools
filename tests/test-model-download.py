@@ -7,6 +7,8 @@ import subprocess
 import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -126,6 +128,83 @@ class ModelDownloadTest(unittest.TestCase):
                 queue.request(tid, "cancel")
                 self.assertEqual(queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL), tid)
                 self.assertEqual(queue.get_task(tid)["state"], "queued")
+
+    def test_delete_queued_task_removes_only_its_stage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            root.mkdir()
+            identity = {"uuid": "test", "relative": "models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", Path(tmp) / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root):
+                tid = queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                other = queue.enqueue("author/another", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                stage = root / ".ttytools-downloads" / tid
+                stage.mkdir(parents=True)
+                (stage / "partial.gguf").write_bytes(b"partial")
+                (stage / "partial.gguf.aria2").write_bytes(b"control")
+                other_stage = root / ".ttytools-downloads" / other
+                other_stage.mkdir(parents=True)
+                (other_stage / "keep").write_bytes(b"keep")
+                queue.delete_task(tid)
+                self.assertFalse(stage.exists())
+                self.assertFalse(queue.task_path(tid).exists())
+                self.assertEqual((other_stage / "keep").read_bytes(), b"keep")
+                self.assertEqual(queue.get_task(other)["state"], "queued")
+
+    def test_delete_active_task_waits_for_worker_and_preserves_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            root.mkdir()
+            identity = {"uuid": "test", "relative": "models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", Path(tmp) / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root):
+                tid = queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                queue.claim(tid)
+                stage = queue.staging(root, queue.get_task(tid))
+                stage.mkdir(parents=True)
+                (stage / "partial").write_bytes(b"partial")
+                published = queue.target(root, queue.get_task(tid))
+                published.mkdir(parents=True)
+                (published / "keep").write_bytes(b"model")
+                seen = threading.Event()
+                def finish_writer():
+                    with queue.lock("worker"):
+                        deadline = time.monotonic() + 5
+                        while queue.get_task(tid)["desired"] != "cancel" and time.monotonic() < deadline:
+                            time.sleep(0.01)
+                        seen.set()
+                        time.sleep(0.1)
+                        queue.settle(tid)
+                thread = threading.Thread(target=finish_writer)
+                thread.start()
+                try:
+                    queue.delete_task(tid)
+                finally:
+                    thread.join(timeout=6)
+                self.assertTrue(seen.is_set())
+                self.assertFalse(stage.exists())
+                self.assertFalse(queue.task_path(tid).exists())
+                self.assertEqual((published / "keep").read_bytes(), b"model")
+
+    def test_unavailable_disk_keeps_task_record_for_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repository"
+            root.mkdir()
+            identity = {"uuid": "test", "relative": "models"}
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            with patch.object(queue, "ROOT", Path(tmp) / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root) as mount:
+                tid = queue.enqueue("author/model", "a" * 40, "Q4_K_M", files, hf.OFFICIAL)
+                mount.side_effect = queue.DiskUnavailable("外置磁盘已卸载")
+                with self.assertRaises(queue.DiskUnavailable):
+                    queue.delete_task(tid)
+                self.assertTrue(queue.task_path(tid).exists())
+                self.assertEqual(queue.get_task(tid)["state"], "cancelled")
 
     def test_rpc_defaults_local_only(self):
         config = queue.aria_config(queue.DEFAULTS, "secret")
