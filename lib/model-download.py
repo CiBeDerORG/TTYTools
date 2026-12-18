@@ -13,8 +13,17 @@ import model_download_queue as queue
 import model_repository as common
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
-          "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "校验中", "complete": "已完成",
+          "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "模型文件校验中", "aria_verifying": "aria2 哈希校验中", "finalizing": "等待 aria2 完成确认 / 收尾", "importing": "模型入库中", "complete": "已完成",
           "failed": "失败", "cancelled": "已取消"}
+
+
+def task_state_label(task):
+    state = task["state"]
+    if state in queue.ACTIVE and not queue.worker_running():
+        return "Worker 未运行 · 等待恢复"
+    if state == "downloading" and task["total"] > 0 and task["done"] >= task["total"] and not task.get("speed", 0):
+        return "传输完成 · 等待校验或收尾确认"
+    return STATES.get(state, state)
 
 
 def size(n):
@@ -243,9 +252,11 @@ def task_menu():
         print("\n========== 下载任务 ==========")
         for i, t in enumerate(records, 1):
             percent = min(100, 100 * t["done"] / max(1, t["total"]))
+0if t["done"] < t["total"]:
+0percent = min(99.9, percent)
             speed = t.get("speed", 0)
             eta = (t["total"] - t["done"]) / speed if speed else None
-            print(f"  {i:2d}. {t['repo']}/{t['quant']} [{STATES.get(t['state'], t['state'])}]")
+            print(f"  {i:2d}. {t['repo']}/{t['quant']} [{task_state_label(t)}]")
             print(f"      {percent:.1f}% · {size(t['done'])}/{size(t['total'])}"
                   + (f" · {size(speed)}/s · 剩余约 {max(0, eta)/60:.1f} 分钟" if eta is not None else ""))
             if t.get("error") and t["state"] in ("failed", "waiting_disk"):
@@ -295,7 +306,7 @@ def live_progress():
         print("实时下载进度（回车返回）")
         for t in queue.tasks():
             percent = min(100, 100 * t["done"] / max(1, t["total"]))
-            print(f"{t['repo']}/{t['quant']} [{STATES.get(t['state'], t['state'])}] {percent:.1f}% · {size(t.get('speed', 0))}/s")
+            print(f"{t['repo']}/{t['quant']} [{task_state_label(t)}] {percent:.1f}% · {size(t.get('speed', 0))}/s")
         if terminal_select.select([sys.stdin], [], [], 2)[0]:
             sys.stdin.readline()
             return
