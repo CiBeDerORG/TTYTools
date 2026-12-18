@@ -24,7 +24,7 @@ DEFAULTS = {"endpoint": hf.OFFICIAL, "concurrent": 3, "connections": 16,
             "port": 6800, "limit": "0"}
 STOP = False
 DETACHED_PROCESS = None
-ACTIVE = {"starting", "downloading", "verifying", "pausing", "cancelling"}
+ACTIVE = {"starting", "downloading", "verifying", "aria_verifying", "finalizing", "importing", "pausing", "cancelling"}
 
 
 class DiskUnavailable(RuntimeError):
@@ -281,6 +281,7 @@ def run_task(task):
     if dest.resolve() != dest or stage.resolve() != stage:
         raise RuntimeError("仓库目标或临时目录包含软链接")
     if dest.exists():
+        update(task_id, state="verifying", speed=0)
         if verify_directory(dest, task["files"]):
             update(task_id, state="complete", done=task["total"], speed=0)
             return
@@ -310,6 +311,7 @@ def run_task(task):
     binary = shutil.which("aria2c")
     if not binary:
         raise RuntimeError("未安装 aria2c")
+    update(task_id, state="verifying", speed=0)
     pending = []
     done = 0
     for file in task["files"]:
@@ -336,6 +338,7 @@ def run_task(task):
         if shutil.disk_usage(stage).free < remaining:
             raise RuntimeError("外置仓库剩余空间不足")
         if pending:
+            update(task_id, state="starting", done=done, speed=0)
             # Working directory is the actual external staging directory, not the symlink or home.
             process = subprocess.Popen([binary, "--conf-path=" + str(conf)], cwd=stage,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -372,14 +375,19 @@ def run_task(task):
                     return
                 guard()
                 count, speed, complete = done, 0, True
+                checking = False
                 for gid, file in gids.items():
-                    state = rpc(config, secret, "aria2.tellStatus", [gid, ["status", "completedLength", "downloadSpeed", "errorCode"]])
+                    state = rpc(config, secret, "aria2.tellStatus", [gid, ["status", "completedLength", "downloadSpeed", "errorCode", "verifiedLength", "verifyIntegrityPending"]])
                     count += min(int(state.get("completedLength", 0)), file["size"])
                     speed += int(state.get("downloadSpeed", 0))
                     if state["status"] in ("error", "removed"):
                         raise RuntimeError("aria2 文件下载失败：" + file["name"] + "，错误码 " + str(state.get("errorCode", "?")))
                     complete &= state["status"] == "complete"
-                update(task_id, state="downloading", done=count, speed=speed)
+                    checking |= state["status"] != "complete" and ("verifiedLength" in state or state.get("verifyIntegrityPending") == "true")
+                phase = "finalizing" if complete else ("aria_verifying" if checking and speed == 0 else "downloading")
+                if not complete and count >= task["total"] and speed == 0 and not checking:
+                    phase = "finalizing"
+                update(task_id, state=phase, done=count, speed=speed)
                 if complete:
                     break
                 time.sleep(2)
@@ -406,6 +414,7 @@ def run_task(task):
     if task.get("kind", "model") != "visual" and not dest.exists() and publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
     guard()
+    update(task_id, state="importing", speed=0)
     with lock("queue"):
         latest = get_task(task_id)
         if latest["desired"] != "run" or stopping():
