@@ -1164,9 +1164,39 @@ else
 fi
 
 if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "错误：端口 $PORT 已被占用：" >&2
-  /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
-  exit 1
+  echo "检测到端口 $PORT 被占用，正在确认是否为之前启动的 Splash……"
+  if PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
+import subprocess
+import sys
+import splash_process
+
+port = sys.argv[1]
+result = subprocess.run(
+    ["/usr/sbin/lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+    capture_output=True, text=True, check=False,
+)
+if result.returncode not in (0, 1):
+    sys.exit("无法可靠识别端口占用进程，停止自动处理。")
+listeners = {int(value) for value in result.stdout.split() if value.isdigit()}
+if not listeners:
+    sys.exit(0)
+known = splash_process.list_processes()
+if not listeners.issubset(known):
+    print("端口占用者并非全部属于可识别的 Splash 进程，拒绝自动结束其他程序。", file=sys.stderr)
+    sys.exit(2)
+splash_process.stop_splash()
+PY
+  stop_result=$?
+  if [[ "$stop_result" -ne 0 ]]; then
+    echo "未能安全关闭占用端口的 Splash，取消本次启动。" >&2
+    /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
+    exit 1
+  fi
+  if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
+    echo "关闭 Splash 后端口 $PORT 仍被占用，取消本次启动：" >&2
+    /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
+    exit 1
+  fi
 fi
 
 # 5) Apply the macOS system GPU wired-memory limit if it differs.
