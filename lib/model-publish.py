@@ -1091,8 +1091,10 @@ def publishing_menu(launcher: Path) -> None:
             return
         if choice == "1":
             publish_model(launcher)
+            input("\n按回车返回当前菜单...")
         elif choice == "2":
             uninstall_model()
+            input("\n按回车返回当前菜单...")
         else:
             print("无效选项。")
 
@@ -1114,10 +1116,12 @@ def repository_menu() -> None:
         if choice == "1":
             try:
                 show_repo_models(active_repository())
+                input("\n按回车返回当前菜单...")
             except (OSError, ValueError, RuntimeError) as exc:
                 print(f"读取模型仓库失败：{exc}")
         elif choice == "2":
             check_repository_models()
+            input("\n按回车返回当前菜单...")
         elif choice == "3":
             ask_path()
         elif choice == "4":
@@ -1280,10 +1284,13 @@ def splash_service_menu(launcher: Path) -> None:
             return
         if choice == "2":
             stop_splash_service(launcher)
+            input("\n按回车返回当前菜单...")
         elif choice == "5":
             upgrade_splash()
+            input("\n按回车返回当前菜单...")
         elif choice == "6":
             clean_splash_cache()
+            input("\n按回车返回当前菜单...")
         elif choice in ("1", "3", "4"):
             args = ["bash", str(launcher)]
             if choice != "1":
@@ -1300,6 +1307,8 @@ def splash_service_menu(launcher: Path) -> None:
                 print("\n已结束当前操作。")
             except OSError as exc:
                 print(f"Splash 命令执行失败：{exc}")
+            if choice != "4":
+                input("\n按回车返回当前菜单...")
         else:
             print("无效选项。")
 
