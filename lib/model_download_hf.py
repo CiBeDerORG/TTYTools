@@ -13,6 +13,9 @@ OFFICIAL = "https://huggingface.co"
 KEYCHAIN = "org.cibeder.ttytools.huggingface"
 REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 QUANT_RE = re.compile(r"(?i)(?:UD-)?(?:IQ[1-8]|Q[1-8])(?:_[A-Z0-9]+)+|(?i:BF16|FP16|F16|F32|Q[1-8])")
+# A quantization token must begin at a separator, not in a model name
+# such as Qwen4. Keep every subsequent variant suffix intact.
+QUANT_START = re.compile(r"(?i)(?:^|[-_])((?:(?:UD)-)?(?:IQ[1-8]|Q[1-8]|BF16|FP16|F16|F32)(?=$|[-_.]))")
 SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.I)
 
 
@@ -79,12 +82,66 @@ def search(base, query, auth=""):
     return [repo_id(item["id"]) for item in result if "id" in item]
 
 
+def repository_tree(base, repo, revision, auth=""):
+    """Read every page of the pinned recursive tree; never follow foreign links."""
+    base = endpoint(base)
+    path = "/api/models/" + quote(repo_id(repo), safe="/") + "/tree/" + revision
+    url = base + path + "?recursive=true&expand=false&limit=1000"
+    headers = {"User-Agent": "TTYTools/1.0"}
+    if auth and base == OFFICIAL:
+        headers["Authorization"] = "Bearer " + auth
+    seen, files = set(), {}
+    while url:
+        if url in seen:
+            raise ValueError("Hugging Face 文件列表分页循环")
+        seen.add(url)
+        with urlopen(Request(url, headers=headers), timeout=30) as response:
+            page = json.load(response)
+            link = response.headers.get("Link", "")
+        if not isinstance(page, list):
+            raise ValueError("Hugging Face 文件列表格式异常")
+        for item in page:
+            if item.get("type") != "file":
+                continue
+            name = item["path"]
+            lfs = item.get("lfs")
+            entry = {"rfilename": name, "size": item["size"], "blobId": item.get("oid", "")}
+            if lfs:
+                entry["lfs"] = {"sha256": lfs.get("oid", ""), "size": lfs["size"]}
+            if name in files and files[name] != entry:
+                raise ValueError("文件分页元数据冲突：" + name)
+            files[name] = entry
+        next_link = re.search(r'<([^>]+)>\s*;\s*rel="?next"?', link, re.I)
+        url = urljoin(url, next_link.group(1)) if next_link else ""
+        if url:
+            u, origin = urlsplit(url), urlsplit(base)
+            if (u.scheme, u.netloc, u.path) != (origin.scheme, origin.netloc, path):
+                raise ValueError("拒绝异常的 Hugging Face 分页链接")
+    return files
+
+
 def model_info(base, repo, auth=""):
     data = api(base, "/api/models/" + quote(repo_id(repo), safe="/") + "?blobs=true", auth)
     revision = data.get("sha", "")
     if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("远程仓库未提供有效的提交 SHA，拒绝不固定版本的下载")
-    return revision, data.get("siblings", [])
+    # Siblings may be incomplete on some endpoints. The pinned tree is authoritative.
+    old = {f["rfilename"]: f for f in data.get("siblings", [])}
+    try:
+        tree = repository_tree(base, repo, revision, auth)
+    except HTTPError as exc:
+        if endpoint(base) == OFFICIAL or exc.code not in (404, 405, 501):
+            raise
+        print("警告：镜像不支持递归文件接口，使用原始文件清单（无法确认完整性）。")
+        return revision, list(old.values())
+    # Preserve original manifest metadata and order where it agrees with the tree.
+    merged = []
+    for name, item in sorted(tree.items()):
+        previous = old.get(name, {})
+        # Authoritative tree hashes win; matching siblings metadata can fill
+        # optional fields without changing existing task-manifest identity.
+        merged.append(dict(previous, **item))
+    return revision, merged
 
 
 def manifest_file(item, output):
@@ -104,7 +161,8 @@ def manifest_file(item, output):
             "git_blob": blob if not lfs and re.fullmatch(r"[0-9a-f]{40}", blob) else ""}
 
 
-def quantization(path):
+def legacy_quantization(path):
+    """Previous directory naming, only for locating existing tasks/models."""
     p = PurePosixPath(path)
     for part in reversed(p.parts[:-1]):
         if QUANT_RE.fullmatch(part):
@@ -114,51 +172,111 @@ def quantization(path):
     return matches[-1].group().upper() if matches else None
 
 
-def groups(repo, siblings):
-    """Fail closed on ambiguous variants, duplicate basenames or missing shards."""
+def gguf_role(path):
+    """Distinguish auxiliary files without excluding full NoMTP/MTP variants."""
+    p = PurePosixPath(path)
+    name = p.stem.casefold()
+    if "mmproj" in name:
+        return "visual"
+    if any(x in name for x in ("dflash", "draft")) or any(
+            re.fullmatch(r"(?:dflash\d*|drafts?|mtp)", d, re.I) for d in p.parts[:-1]):
+        return "auxiliary"
+    if re.match(r"^mtp(?:[-_.]|$)", name) or (
+            re.search(r"[-_]mtp(?:[-_.]|$)", name) and not QUANT_START.search(name)):
+        return "auxiliary"
+    return "primary"
+
+
+def variant_name(repo, stem):
+    p = PurePosixPath(stem)
+    # Explicit quantization directories are more reliable than generic shard names.
+    for part in reversed(p.parts[:-1]):
+        if QUANT_START.match(part) and QUANT_START.match(part).start(1) == 0:
+            return part
+    name = p.name
+    model = re.sub(r"-GGUF$", "", repo.rsplit("/", 1)[-1], flags=re.I)
+    if name.casefold().startswith(model.casefold() + "-"):
+        return name[len(model) + 1:]
+    match = QUANT_START.search(name)
+    if match:
+        return name[match.start(1):]
+    # Unknown formats and custom names are real downloadable variants too.
+    return name
+
+
+def quantization(path):
+    """Return the full variant suffix for standalone callers."""
+    match = SHARD.search(path)
+    stem = path[:match.start()] if match else str(PurePosixPath(path).with_suffix(""))
+    return variant_name("", stem)
+
+
+def scan_groups(repo, siblings):
+    """Group by complete remote stem, then assign unique safe display/directory names."""
     ggufs = [f for f in siblings if f.get("rfilename", "").lower().endswith(".gguf")]
-    primary = [f for f in ggufs if not any(
-        x in PurePosixPath(f["rfilename"]).name.lower() for x in ("mmproj", "dflash", "draft", "mtp"))]
-    result = {}
-    if primary:
-        raw = {}
-        for f in primary:
-            name = quantization(f["rfilename"])
-            if name is None:
+    primary, stats, issues = {}, {"gguf": len(ggufs), "primary_files": 0,
+                                  "visual": 0, "auxiliary": 0, "invalid": 0}, []
+    for f in ggufs:
+        path = f["rfilename"]
+        role = gguf_role(path)
+        if role != "primary":
+            stats[role] += 1
+            continue
+        stats["primary_files"] += 1
+        match = SHARD.search(path)
+        stem = path[:match.start()] if match else path[:-5]
+        primary.setdefault(stem, []).append((f, match))
+    candidates = []
+    for stem, entries in sorted(primary.items()):
+        matches = [m for _, m in entries]
+        if any(matches):
+            counts = {int(m.group(2)) for m in matches if m}
+            numbers = sorted(int(m.group(1)) for m in matches if m)
+            if (not all(matches) or len(counts) != 1 or
+                    numbers != list(range(1, next(iter(counts)) + 1))):
+                issues.append((stem, "分片缺失、重复或分片总数冲突"))
                 continue
-            raw.setdefault(name, []).append(f)
-        for name, files in raw.items():
-            stems = {}
-            for f in files:
-                p = f["rfilename"]
-                match = SHARD.search(p)
-                stem = p[:match.start()] if match else p
-                stems.setdefault(stem, []).append(match)
-            if len(stems) != 1:
-                continue
-            shards = next(iter(stems.values()))
-            if any(shards):
-                if not all(shards):
-                    continue
-                counts = {int(m.group(2)) for m in shards}
-                if len(counts) != 1 or sorted(int(m.group(1)) for m in shards) != list(range(1, next(iter(counts)) + 1)):
-                    continue
-            elif len(shards) != 1:
-                continue
-            result[name] = [manifest_file(f, PurePosixPath(f["rfilename"]).name) for f in files]
-    else:
-        # MLX repositories typically contain one quantization at the root.
+        elif len(entries) != 1:
+            issues.append((stem, "文件重复"))
+            continue
+        try:
+            name = component(variant_name(repo, stem))
+            files = [manifest_file(f, PurePosixPath(f["rfilename"]).name)
+                     for f, _ in sorted(entries, key=lambda item: item[0]["rfilename"])]
+            if len({f["name"].casefold() for f in files}) != len(files):
+                raise ValueError("文件名冲突")
+            candidates.append((name, stem, files))
+        except (ValueError, KeyError) as exc:
+            issues.append((stem, str(exc)))
+    counts = {}
+    for name, _, _ in candidates:
+        counts[name.casefold()] = counts.get(name.casefold(), 0) + 1
+    result, used = {}, set()
+    reserved = {name.casefold() for name, _, _ in candidates if counts[name.casefold()] == 1}
+    for name, stem, files in candidates:
+        if counts[name.casefold()] > 1:
+            # Deterministic independent identities, including same basename in different folders.
+            suffix = hashlib.sha256(stem.encode()).hexdigest()[:12]
+            name = f"{name}--{suffix}"
+            while name.casefold() in reserved or name.casefold() in used:
+                name += "-"
+        used.add(name.casefold())
+        result[name] = files
+    if not primary:
         root = {f["rfilename"]: f for f in siblings if "/" not in f.get("rfilename", "")}
         if "config.json" in root and any(n.endswith(".safetensors") for n in root):
-            selected = [f for n, f in root.items() if n.endswith((".json", ".safetensors", ".model", ".tiktoken", ".txt", ".jinja", ".py")) and n not in ("README.md",)]
+            selected = [f for n, f in root.items() if n.endswith((".json", ".safetensors", ".model", ".tiktoken", ".txt", ".jinja", ".py")) and n != "README.md"]
             bits = re.search(r"(?i)(\d+)[-_]?bit", repo)
             name = "MLX-" + bits.group(1) + "bit" if bits else "MLX"
             result[name] = [manifest_file(f, f["rfilename"]) for f in selected]
-    for name, files in result.items():
-        component(name)
-        if len({f["name"].casefold() for f in files}) != len(files):
-            raise ValueError("文件名冲突：" + name)
-    return dict(sorted(result.items()))
+    stats["variants"] = len(result)
+    stats["invalid"] = len(issues)
+    stats["primary_selected"] = sum(len(files) for files in result.values()) if primary else 0
+    return dict(sorted(result.items())), stats, issues
+
+
+def groups(repo, siblings):
+    return scan_groups(repo, siblings)[0]
 
 
 def projectors(siblings):
