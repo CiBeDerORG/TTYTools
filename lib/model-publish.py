@@ -1226,6 +1226,24 @@ def clean_splash_cache() -> None:
         print(f"缓存清理未完成：{exc}")
 
 
+def stop_splash_service(launcher: Path) -> None:
+    """Stop the selected launcher-managed instance without touching model files."""
+    raw_port = input("Splash 服务端口 [8000]：").strip() or "8000"
+    if not raw_port.isascii() or not raw_port.isdecimal() or len(raw_port) > 5 or not 1 <= int(raw_port) <= 65535:
+        print("端口无效，请输入 1–65535。")
+        return
+    port = str(int(raw_port))
+    if input(f"确认停止端口 {port} 的 Splash 服务？正在进行的推理将中断。[y/N]：").strip().casefold() not in ("y", "yes"):
+        print("已取消停止。")
+        return
+    try:
+        result = subprocess.run(["bash", str(launcher), "--stop", "--port", port], check=False)
+        if result.returncode != 0:
+            print(f"Splash 停止未成功（状态码：{result.returncode}）。")
+    except OSError as exc:
+        print(f"无法执行 Splash 停止命令：{exc}")
+
+
 def main() -> int:
     if sys.platform != "darwin":
         print("模型发布功能目前仅支持 macOS。")
@@ -1259,6 +1277,7 @@ def main() -> int:
         print("  3. 卸载模型")
         print("  4. 模型仓库")
         print("  5. 清理 Splash 缓存")
+        print("  6. 停止 Splash 服务")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1273,8 +1292,10 @@ def main() -> int:
             model_repository_menu()
         elif choice == "5":
             clean_splash_cache()
+        elif choice == "6":
+            stop_splash_service(launcher)
         else:
-            print("无效选项，请输入 0–5。")
+            print("无效选项，请输入 0–6。")
 
 
 if __name__ == "__main__":
