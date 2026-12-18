@@ -490,37 +490,72 @@ def draft_for_model(model_dir, configured_draft):
 
 
 def find_projector(model_dir, configured_projector):
-    if projector_path or configured_projector:
-        path = os.path.abspath(os.path.expanduser(projector_path or configured_projector))
-        if not model_dir or not os.path.isfile(path):
-            raise ValueError(f"请为本地 GGUF 主模型指定有效的视觉投影文件：{path}")
-        return path
     if not model_dir:
         return ""
-
     directory = os.path.dirname(model_dir) if os.path.isfile(model_dir) else model_dir
-    if not any(name.lower().endswith(".gguf") and "mmproj" not in name.lower() for name in os.listdir(directory)):
+    if not any(name.lower().endswith(".gguf") and is_main_gguf(name) for name in os.listdir(directory)):
         return ""
-    parent = os.path.dirname(directory)
-    search_dirs = [directory]
-    if os.path.basename(parent).lower().endswith("-gguf"):
-        search_dirs.append(parent)
-    for search_dir in search_dirs:
-        matches = [
-            os.path.join(search_dir, name) for name in os.listdir(search_dir)
-            if name.lower().startswith("mmproj") and name.lower().endswith(".gguf")
-            and os.path.isfile(os.path.join(search_dir, name))
-        ]
-        if len(matches) == 1:
-            return matches[0]
-        bf16 = [path for path in matches if os.path.basename(path).lower() == "mmproj-bf16.gguf"]
-        if len(bf16) == 1:
-            return bf16[0]
+
+    # Splash.app may still reference a file at an old repository location.
+    for configured in (projector_path, configured_projector):
+        if configured:
+            path = os.path.abspath(os.path.expanduser(configured))
+            if os.path.isfile(path) and path.lower().endswith(".gguf"):
+                return path
+            if configured == projector_path:
+                raise ValueError(f"--mmproj 指定的视觉投影文件不存在：{path}")
+            print(f"视觉投影文件已失效：{path}，继续搜索当前模型仓库。", file=sys.stderr)
+
+    search_dirs = [directory, os.path.dirname(directory)]
+    # The publishing menu copies an external model into the local library. Its
+    # matching external quantization can hold mmproj when the local copy does not.
+    local_root_file = os.path.expanduser("~/.config/ttytools/model-local.path")
+    repo_root_file = os.path.expanduser("~/.config/ttytools/model-repository.path")
+    try:
+        local_root = os.path.realpath(open(local_root_file, encoding="utf-8").read().strip()) if os.path.isfile(local_root_file) else os.path.realpath(os.path.expanduser("~/AI/models"))
+        relative = os.path.relpath(directory, local_root)
+        if relative != ".." and not relative.startswith("../") and os.path.isfile(repo_root_file):
+            repo_root = open(repo_root_file, encoding="utf-8").read().strip()
+            if repo_root and os.path.isabs(repo_root):
+                external = os.path.join(repo_root, relative)
+                search_dirs += [external, os.path.dirname(external)]
+    except OSError:
+        pass
+    matches = []
+    for search_dir in dict.fromkeys(search_dirs):
+        if not os.path.isdir(search_dir):
+            continue
+        try:
+            names = os.listdir(search_dir)
+        except OSError:
+            continue
+        for name in names:
+            path = os.path.join(search_dir, name)
+            if "mmproj" in name.lower() and name.lower().endswith(".gguf") and os.path.isfile(path):
+                matches.append(path)
         if matches:
             break
-    print("本地 GGUF 未找到唯一的视觉投影文件。需要图片输入时请用 --mmproj 指定文件。", file=sys.stderr)
-    return ""
-
+    matches = list(dict.fromkeys(matches))
+    if len(matches) == 1:
+        return matches[0]
+    bf16 = [p for p in matches if os.path.basename(p).lower() == "mmproj-bf16.gguf"]
+    if len(bf16) == 1:
+        return bf16[0]
+    if matches:
+        print("找到多个视觉投影文件，请手动选择：", file=sys.stderr)
+        for index, path in enumerate(matches, 1):
+            print(f"  {index}. {path}", file=sys.stderr)
+        answer = prompt_input("投影文件编号或绝对路径（回车暂不启用图片识别）：").strip()
+        if answer.isdigit() and 1 <= int(answer) <= len(matches):
+            return matches[int(answer) - 1]
+    else:
+        answer = prompt_input("未找到视觉投影文件；请输入 mmproj 的绝对路径（回车暂不启用图片识别）：").strip()
+    if not answer:
+        return ""
+    path = os.path.abspath(os.path.expanduser(answer))
+    if not os.path.isfile(path) or "mmproj" not in os.path.basename(path).lower() or not path.lower().endswith(".gguf"):
+        raise ValueError(f"视觉投影文件无效：{path}")
+    return path
 
 def save(model, model_dir=""):
     configured_path = app_models.get(path_key(model_dir))
@@ -539,6 +574,8 @@ def save(model, model_dir=""):
                 break
             print("请输入 y 或 n。")
     mmproj = find_projector(model_dir, files.get("projector")) if image_enabled else ""
+    if image_enabled and model_dir and not mmproj and gguf_target_identity(model_dir):
+        image_enabled = False
     app_args = []
     if configured_path:
         options = app_preferences.get("launchOptions", {})
@@ -1003,6 +1040,7 @@ MMPROJ="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mmpro
 IMAGE_ENABLED="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["image_enabled"]))' "$MODEL_RESULT")"
 
 # 3) API key: use Keychain when available; allow SSH sessions to continue safely.
+MANUAL_KEY=0
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
   if ! get_saved_key Splash 'API key'; then
     echo "无法读取 Splash.app 的钥匙串条目：$KEYCHAIN_READ_ERROR" >&2
@@ -1018,11 +1056,24 @@ elif [[ "$AUTO" -eq 1 ]]; then
   if ! get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT"; then
     echo "自动模式无法读取之前保存的 API Key：$KEYCHAIN_READ_ERROR" >&2
     show_keychain_unlock_help >&2
-    echo "为避免误生成新密钥并导致已有客户端无法连接，自动模式已停止。" >&2
-    exit 1
+    if [[ ! -t 0 ]]; then
+      echo "请在交互式终端手动输入原 API Key 后再启动。" >&2
+      exit 1
+    fi
+    echo "请手动输入原 API Key；不会自动生成新密钥，也不会打印输入内容。" >&2
+    read -r -s -p "Splash API Key：" API_KEY
+    echo
+    if [[ -z "$API_KEY" ]]; then
+      echo "API Key 不能为空；已取消启动。" >&2
+      exit 1
+    fi
+    MANUAL_KEY=1
+    echo "本次使用手动输入的 API Key，钥匙串仍不可读；下次启动可能需要再次输入。"
   fi
 
-  if [[ "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
+  if [[ "$KEYCHAIN_READABLE" -eq 0 ]]; then
+    : # API_KEY was entered manually above.
+  elif [[ "$SAVED_KEY" == "$DISABLED_SENTINEL" ]]; then
     API_KEY=""
   elif [[ -n "$SAVED_KEY" ]]; then
     API_KEY="$SAVED_KEY"
@@ -1181,6 +1232,8 @@ echo "Splash Metal 上限：${MEMORY_GB}G"
 echo "监听：$BIND_HOST:$PORT"
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
   echo "API Key：已启用（Splash.app 钥匙串）"
+elif [[ "$MANUAL_KEY" -eq 1 ]]; then
+  echo "API Key：已启用（本次手动输入）"
 elif [[ -n "$API_KEY" ]]; then
   echo "API Key：已启用（保存在 macOS 钥匙串）"
 else
