@@ -175,11 +175,13 @@ def verify_directory(folder, files, hashes=True):
     return all(hf.verify_file(folder / hf.component(f["name"]), f, hashes) for f in files)
 
 
-def enqueue(repo, revision, quant, files, base):
+def enqueue(repo, revision, quant, files, base, kind="model"):
+    if kind not in ("model", "visual", "both") or not files:
+        raise ValueError("下载内容无效")
     identity = repository_identity()
     root = mounted_repository(identity)
     t = {"id": secrets.token_hex(12), "repo": hf.repo_id(repo), "revision": revision,
-         "quant": hf.component(quant), "files": files, "endpoint": hf.endpoint(base),
+         "quant": hf.component(quant), "kind": kind, "files": files, "endpoint": hf.endpoint(base),
          "repository": identity, "created": time.time(), "updated": time.time(),
          "state": "queued", "desired": "run", "done": 0, "speed": 0,
          "total": sum(f["size"] for f in files)}
@@ -187,14 +189,16 @@ def enqueue(repo, revision, quant, files, base):
     if dest.resolve() != dest:
         raise ValueError("目标路径存在符号链接")
     if dest.exists():
-        if verify_directory(dest, files, hashes=False):
+        if verify_directory(dest, files):
             print("目标目录已存在且文件大小匹配，不重复下载；可通过仓库完整性检查进一步核验。")
             return None
-        raise ValueError("目标目录已存在但不匹配，拒绝覆盖")
+        if not dest.is_dir() or any((dest / f["name"]).exists() or (dest / f["name"]).is_symlink()
+                                    for f in files if not hf.verify_file(dest / f["name"], f)):
+            raise ValueError("已有同名文件与远程文件不一致，拒绝覆盖；请人工核查")
     with lock("queue"):
         for p in (ROOT / "tasks").glob("*.json"):
             old = read_json(p)
-            if (old["repository"], old["repo"], old["quant"]) == (identity, repo, quant) and old["state"] != "complete":
+            if (old["repository"], old["repo"], old["quant"], old["revision"], old["files"]) == (identity, repo, quant, revision, files) and old["state"] != "complete":
                 if old["state"] in ("paused", "failed", "cancelled"):
                     old.update(desired="run", state="queued", error="", speed=0, updated=time.time())
                     write_json(p, old)
@@ -280,7 +284,9 @@ def run_task(task):
         if verify_directory(dest, task["files"]):
             update(task_id, state="complete", done=task["total"], speed=0)
             return
-        raise RuntimeError("正式模型目录已经存在，拒绝覆盖")
+        if not dest.is_dir() or any((dest / f["name"]).exists() or (dest / f["name"]).is_symlink()
+                                    for f in task["files"] if not hf.verify_file(dest / f["name"], f)):
+            raise RuntimeError("正式目录已有冲突文件，拒绝覆盖")
     # Only create descendants after verifying the mounted volume.
     device = root.stat().st_dev
     ensure_child_dirs(root, (".ttytools-downloads", task_id), device)
@@ -307,6 +313,9 @@ def run_task(task):
     pending = []
     done = 0
     for file in task["files"]:
+        if dest.is_dir() and hf.verify_file(dest / file["name"], file):
+            done += file["size"]
+            continue
         path = stage / hf.component(file["name"])
         control = path.with_name(path.name + ".aria2")
         if path.is_symlink() or control.is_symlink():
@@ -383,22 +392,45 @@ def run_task(task):
     update(task_id, state="verifying", speed=0)
     log(task, "文件下载完成，正在校验")
     guard()
-    if ({p.name for p in stage.iterdir()} != {f["name"] for f in task["files"]}
-            or not verify_directory(stage, task["files"])):
+    # A previous interrupted merge may have promoted some files already.
+    for file in task["files"]:
+        staged = stage / file["name"]
+        if staged.exists() and dest.is_dir() and hf.verify_file(dest / file["name"], file):
+            if not hf.verify_file(staged, file):
+                raise RuntimeError("暂存文件与已入库文件冲突：" + file["name"])
+            staged.unlink()
+    stage_files = [f for f in task["files"] if not (dest.is_dir() and hf.verify_file(dest / f["name"], f))]
+    if ({p.name for p in stage.iterdir()} != {f["name"] for f in stage_files}
+            or not verify_directory(stage, stage_files)):
         raise RuntimeError("下载文件大小或哈希校验失败")
-    if publish_module().check_model_folder(stage):
+    if task.get("kind", "model") != "visual" and not dest.exists() and publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
     guard()
     with lock("queue"):
         latest = get_task(task_id)
         if latest["desired"] != "run" or stopping():
             return
-        if dest.exists() or dest.resolve() != dest:
-            raise RuntimeError("正式目录已存在或路径异常，拒绝覆盖")
+        if dest.resolve() != dest:
+            raise RuntimeError("正式目录路径异常，拒绝覆盖")
         ensure_child_dirs(root, dest.parent.relative_to(root).parts, device)
         guard()
-        # Same volume: atomic promotion makes the model visible to publishing only after verification.
-        os.rename(stage, dest)
+        if not dest.exists():
+            # A new directory is promoted atomically on the same volume.
+            os.rename(stage, dest)
+        else:
+            # Add only missing files; hard links fail if another file appeared.
+            # Existing files are never truncated or replaced.
+            for file in stage_files:
+                src, dst = stage / file["name"], dest / file["name"]
+                if not hf.verify_file(src, file):
+                    raise RuntimeError("暂存文件校验失败：" + file["name"])
+                if dst.exists() or dst.is_symlink():
+                    if not hf.verify_file(dst, file):
+                        raise RuntimeError("目标文件出现冲突：" + file["name"])
+                else:
+                    os.link(src, dst, follow_symlinks=False)
+                src.unlink()
+            stage.rmdir()
         latest.update(state="complete", done=task["total"], speed=0, updated=time.time())
         write_json(task_path(task_id), latest)
     log(task, "模型已入库")
@@ -566,7 +598,8 @@ def check_batch_space(root, identity, repo, selected):
             continue
         if verify_directory(root / repo / quant, files, hashes=False):
             continue
-        reserved += sum(f["size"] for f in files)
+        dest = root / repo / quant
+        reserved += sum(f["size"] for f in files if not hf.verify_file(dest / f["name"], f, hashes=False))
     free = shutil.disk_usage(root).free
     if reserved > free:
         raise ValueError(f"外置盘空间不足：待下载约 {common.format_size(reserved)}，可用 {common.format_size(free)}")

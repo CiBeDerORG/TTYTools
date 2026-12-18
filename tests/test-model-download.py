@@ -29,8 +29,75 @@ class ModelDownloadTest(unittest.TestCase):
         files += [entry("model-Q8_0.gguf"), entry("mmproj-f16.gguf")]
         groups = hf.groups("author/model", files)
         self.assertEqual(set(groups), {"UD-Q4_K_XL", "Q8_0"})
-        self.assertEqual(len(groups["UD-Q4_K_XL"]), 3)
+        self.assertEqual(len(groups["UD-Q4_K_XL"]), 2)
         self.assertEqual(groups["UD-Q4_K_XL"][1]["name"], "model-00002-of-00002.gguf")
+        self.assertEqual([f["name"] for f in hf.projectors(files)], ["mmproj-f16.gguf"])
+
+    def test_visual_only_task_joins_existing_main_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            identity = {"uuid": "test", "relative": "models"}
+            model = root / "author/model/Q4_K_M"
+            model.mkdir(parents=True)
+            (model / "model.gguf").write_bytes(b"weights")
+            entry_data = hf.manifest_file(entry("mmproj-f16.gguf", b"projector"), "mmproj-f16.gguf")
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root), \
+                    patch.object(queue.shutil, "which", return_value="/usr/bin/true"):
+                tid = queue.enqueue("author/model", "a"*40, "Q4_K_M", [entry_data], hf.OFFICIAL, kind="visual")
+                stage = queue.staging(root, queue.get_task(tid))
+                stage.mkdir(parents=True)
+                (stage / entry_data["name"]).write_bytes(b"projector")
+                queue.run_task(queue.get_task(tid))
+                self.assertEqual(queue.get_task(tid)["state"], "complete")
+                self.assertEqual((model / "mmproj-f16.gguf").read_bytes(), b"projector")
+                self.assertEqual((model / "model.gguf").read_bytes(), b"weights")
+                self.assertFalse(stage.exists())
+
+    def test_publish_repairs_missing_projector_and_can_replace_local_copy(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("model_publish", Path(__file__).resolve().parents[1] / "lib/model-publish.py")
+        pub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pub)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            external, local = base / "external", base / "local"
+            source = external / "author/model/Q4_K_M"
+            dest = local / "author/model/Q4_K_M"
+            source.mkdir(parents=True)
+            dest.mkdir(parents=True)
+            (source / "model-Q4_K_M.gguf").write_bytes(b"original weights")
+            (source / "mmproj-f16.gguf").write_bytes(b"visual weights")
+            (dest / "model-Q4_K_M.gguf").write_bytes(b"original weights")
+            with patch.object(pub, "process_uses_path", return_value=False), \
+                    patch.object(pub.shutil, "which", return_value=None):
+                self.assertEqual(pub.complete_quantization(source, external, local), dest)
+                self.assertEqual((dest / "mmproj-f16.gguf").read_bytes(), b"visual weights")
+                (dest / "model-Q4_K_M.gguf").write_bytes(b"stale")
+                self.assertEqual(pub.copy_quantization(source, external, local, overwrite=True), dest)
+                self.assertEqual((dest / "model-Q4_K_M.gguf").read_bytes(), b"original weights")
+                self.assertEqual((dest / "mmproj-f16.gguf").read_bytes(), b"visual weights")
+
+    def test_publish_repairs_visual_only_repository_without_overwriting_model(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("model_publish", Path(__file__).resolve().parents[1] / "lib/model-publish.py")
+        pub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pub)
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            external, local = base / "external", base / "local"
+            source = external / "author/model/Q4_K_M"
+            dest = local / "author/model/Q4_K_M"
+            source.mkdir(parents=True)
+            dest.mkdir(parents=True)
+            (source / "mmproj-f16.gguf").write_bytes(b"visual")
+            (dest / "model-Q4_K_M.gguf").write_bytes(b"model")
+            with patch.object(pub, "process_uses_path", return_value=False):
+                self.assertTrue(pub.visual_only_quantization(source))
+                pub.complete_quantization(source, external, local)
+                self.assertEqual((dest / "model-Q4_K_M.gguf").read_bytes(), b"model")
+                self.assertEqual((dest / "mmproj-f16.gguf").read_bytes(), b"visual")
 
     def test_missing_shards_not_offered(self):
         self.assertEqual(hf.groups("author/model", [entry("model-Q4_K_M-00001-of-00002.gguf")]), {})

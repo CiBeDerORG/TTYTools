@@ -67,7 +67,14 @@ def choose_model(search):
         repo = hf.repo_id(raw)
     revision, siblings = hf.model_info(base, repo, auth)
     variants = hf.groups(repo, siblings)
-    if not variants:
+    visual = hf.projectors(siblings)
+    visual_repo = not variants and bool(visual)
+    if visual_repo:
+        quant = input("该仓库只有视觉文件。请输入要关联的量化目录名（如 Q4_K_M，回车返回）：").strip()
+        if not quant:
+            return
+        variants = {hf.component(quant): []}
+    elif not variants:
         print("没有发现可安全识别的完整 GGUF 量化版本或根目录 MLX 模型。")
         return
     identity = queue.repository_identity()
@@ -80,9 +87,9 @@ def choose_model(search):
         dest = root / repo / name
         state = "未下载"
         if queue.verify_directory(dest, files, hashes=False):
-            state = "已下载"
+            state = "主模型已下载"
         elif dest.exists():
-            state = "目录冲突"
+            state = "主模型缺失或不完整"
         else:
             task = next((t for t in reversed(existing) if t["repository"] == identity and
                          t["repo"] == repo and t["quant"] == name), None)
@@ -99,15 +106,37 @@ def choose_model(search):
         if any(not p.isdigit() or not 1 <= int(p) <= len(names) for p in indexes):
             raise ValueError("无效量化版本编号")
         chosen = list(dict.fromkeys(names[int(p) - 1] for p in indexes))
-    print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for n in chosen for f in variants[n]))}")
-    reserved, free = queue.check_batch_space(root, identity, repo, {n: variants[n] for n in chosen})
+    mode = "visual" if visual_repo else "model"
+    selected_visual = []
+    if visual and not visual_repo and all(name != "MLX" and not name.startswith("MLX-") for name in chosen):
+        print("下载内容：1. 主模型  2. 视觉文件  3. 主模型 + 视觉文件")
+        mode = {"1": "model", "2": "visual", "3": "both"}.get(input("请选择 [1/2/3，回车默认 3]：").strip() or "3")
+        if mode is None:
+            raise ValueError("无效下载内容")
+    if mode != "model":
+            for i, file in enumerate(visual, 1):
+                print(f"  {i}. {file['remote']} · {size(file['size'])}")
+            if len(visual) == 1:
+                selected_visual = visual
+            else:
+                pick = input("选择视觉文件编号（逗号多选，A 全选，0 返回）：").strip()
+                if pick in ("", "0"):
+                    return
+                indexes = list(range(1, len(visual) + 1)) if pick.lower() == "a" else [int(p.strip()) for p in pick.split(",") if p.strip().isdigit()]
+                if not indexes or any(i < 1 or i > len(visual) for i in indexes) or (pick.lower() != "a" and len(indexes) != len(pick.split(","))):
+                    raise ValueError("无效视觉文件编号")
+                selected_visual = [visual[i - 1] for i in dict.fromkeys(indexes)]
+    selected = {name: (variants[name] if mode != "visual" else []) +
+                (selected_visual if mode != "model" else []) for name in chosen}
+    print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for files in selected.values() for f in files))}")
+    reserved, free = queue.check_batch_space(root, identity, repo, selected)
     print(f"待下载总容量约 {size(reserved)} · 外置盘可用 {size(free)}")
     if input("创建后台下载任务？[y/N]：").strip().lower() != "y":
         return
     if not ensure_aria2():
         return
     for name in chosen:
-        task_id = queue.enqueue(repo, revision, name, variants[name], base)
+        task_id = queue.enqueue(repo, revision, name, selected[name], base, kind=mode)
         if task_id:
             print(f"任务已就绪：{name} · {task_id}")
     queue.service_start()

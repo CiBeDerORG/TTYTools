@@ -119,7 +119,6 @@ def groups(repo, siblings):
     ggufs = [f for f in siblings if f.get("rfilename", "").lower().endswith(".gguf")]
     primary = [f for f in ggufs if not any(
         x in PurePosixPath(f["rfilename"]).name.lower() for x in ("mmproj", "dflash", "draft", "mtp"))]
-    projectors = [f for f in ggufs if "mmproj" in PurePosixPath(f["rfilename"]).name.lower()]
     result = {}
     if primary:
         raw = {}
@@ -146,9 +145,7 @@ def groups(repo, siblings):
                     continue
             elif len(shards) != 1:
                 continue
-            # A single unambiguous projector is optional but included for vision.
-            selected = files + (projectors if len(projectors) == 1 else [])
-            result[name] = [manifest_file(f, PurePosixPath(f["rfilename"]).name) for f in selected]
+            result[name] = [manifest_file(f, PurePosixPath(f["rfilename"]).name) for f in files]
     else:
         # MLX repositories typically contain one quantization at the root.
         root = {f["rfilename"]: f for f in siblings if "/" not in f.get("rfilename", "")}
@@ -162,6 +159,16 @@ def groups(repo, siblings):
         if len({f["name"].casefold() for f in files}) != len(files):
             raise ValueError("文件名冲突：" + name)
     return dict(sorted(result.items()))
+
+
+def projectors(siblings):
+    """List independently selectable GGUF projectors, including repositories with no primary model."""
+    files = [manifest_file(f, PurePosixPath(f["rfilename"]).name) for f in siblings
+             if "mmproj" in PurePosixPath(f.get("rfilename", "")).name.lower()
+             and f.get("rfilename", "").lower().endswith(".gguf")]
+    if len({f["name"].casefold() for f in files}) != len(files):
+        raise ValueError("视觉文件名冲突，无法安全下载到同一目录")
+    return files
 
 
 def resolve_url(base, repo, revision, remote):

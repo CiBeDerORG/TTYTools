@@ -543,6 +543,14 @@ def valid_quantization(folder: Path) -> bool:
             and not check_model_folder(folder))
 
 
+def visual_only_quantization(folder: Path) -> bool:
+    if not folder.is_dir() or folder.resolve() != folder:
+        return False
+    files = [p for p in folder.iterdir() if p.is_file()]
+    return bool(files) and all("mmproj" in p.name.casefold() and p.suffix.casefold() == ".gguf"
+                               and p.stat().st_size > 0 and not p.is_symlink() for p in files)
+
+
 def is_loaded(source: Path, destination: Path) -> bool:
     try:
         return (valid_quantization(source) and valid_quantization(destination)
@@ -650,7 +658,7 @@ def human_size(size: int) -> str:
     return f"{value:.1f} TB"
 
 
-def copy_quantization(source: Path, repository: Path, local: Path) -> Path | None:
+def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bool = False) -> Path | None:
     relative = source.relative_to(repository)
     if len(relative.parts) != 3:
         print("量化版本路径必须符合 作者/模型/量化版本 格式。")
@@ -675,8 +683,9 @@ def copy_quantization(source: Path, repository: Path, local: Path) -> Path | Non
             if destination.exists():
                 if is_loaded(source, destination):
                     return destination
-                print("正式内置目录已存在但不匹配，保留原文件，不自动覆盖：" + str(destination))
-                return None
+                if not overwrite or process_uses_path(destination):
+                    print("内置模型正在使用或未确认覆盖：" + str(destination))
+                    return None
             if not valid_quantization(source):
                 raise ValueError("源模型不完整")
             source_manifest = file_manifest(source)
@@ -719,15 +728,88 @@ def copy_quantization(source: Path, repository: Path, local: Path) -> Path | Non
                     shutil.copyfile(src, dst)
             if file_manifest(source) != source_manifest or not is_loaded(source, staging):
                 raise RuntimeError("源文件发生变化或复制后的模型清单不一致")
-            if destination.exists() or destination.resolve() != destination:
-                raise RuntimeError("正式目录已经存在或路径发生变化，未覆盖")
-            os.rename(staging, destination)
+            if overwrite and any(not filecmp.cmp(source / name, staging / name, shallow=False)
+                                 for name in source_manifest):
+                raise RuntimeError("覆盖前内容校验失败，原内置目录未改动")
+            if destination.resolve() != destination:
+                raise RuntimeError("目标目录路径发生变化")
+            if overwrite and destination.exists():
+                if process_uses_path(destination):
+                    raise RuntimeError("模型正在使用，停止 Splash 后再覆盖")
+                backup = parent / (".backup-" + destination.name + "-" + os.urandom(6).hex())
+                os.rename(destination, backup)
+                try:
+                    os.rename(staging, destination)
+                except Exception:
+                    os.rename(backup, destination)
+                    raise
+                shutil.rmtree(backup)
+            else:
+                if destination.exists():
+                    raise RuntimeError("正式目录已存在，未覆盖")
+                os.rename(staging, destination)
             print("模型装载完成。")
             return destination
     except (Exception, KeyboardInterrupt) as exc:
         print(f"模型装载未完成：{exc or '已中断'}")
         print(f"已保留临时文件，可再次选择相同量化版本继续：{staging}")
         return None
+
+
+def complete_quantization(source: Path, repository: Path, local: Path) -> Path | None:
+    """Stage and link missing files; never modify an existing model file."""
+    relative = source.relative_to(repository)
+    destination = local / relative
+    validate_distinct_roots(local, repository)
+    if len(relative.parts) != 3 or source.resolve() != source or destination.resolve() != destination:
+        raise ValueError("量化目录路径异常")
+    if not (valid_quantization(source) or visual_only_quantization(source)) or not destination.is_dir() or process_uses_path(destination):
+        raise ValueError("源模型不完整、目标目录不存在或模型正在使用")
+    expected = file_manifest(source)
+    actual = file_manifest(destination)
+    changed = sorted(name for name in actual.keys() & expected.keys() if actual[name] != expected[name])
+    if changed or (not visual_only_quantization(source) and set(actual) - set(expected)):
+        raise ValueError("现有文件与仓库不一致，无法只补全；请核查后选择覆盖")
+    missing = sorted(set(expected) - set(actual))
+    if not missing:
+        print("没有缺失文件；若模型仍异常，可选择覆盖重新装载。")
+        return destination
+    parent = destination.parent
+    staging = parent / (".repair-" + destination.name)
+    lock_path = parent / (".sync-" + hashlib.sha256(destination.name.encode()).hexdigest()[:24] + ".lock")
+    with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if staging.resolve() != staging:
+            raise ValueError("补全暂存目录路径异常")
+        staging.mkdir(exist_ok=True)
+        validate_copy_source(staging)
+        leftovers = set(file_manifest(staging)) - set(missing)
+        for name in leftovers:
+            if name in actual and filecmp.cmp(destination / name, staging / name, shallow=False):
+                (staging / name).unlink()
+            else:
+                raise ValueError("补全暂存目录有非预期文件")
+        free = shutil.disk_usage(parent).free
+        required = sum(expected[name] for name in missing)
+        if free < required:
+            raise RuntimeError(f"内置盘空间不足：需要 {human_size(required)}，可用 {human_size(free)}")
+        for name in missing:
+            src, tmp = source / name, staging / name
+            tmp.parent.mkdir(parents=True, exist_ok=True)
+            if not tmp.is_file() or not filecmp.cmp(src, tmp, shallow=False):
+                shutil.copyfile(src, tmp)
+            if not filecmp.cmp(src, tmp, shallow=False):
+                raise RuntimeError("文件复制校验失败：" + name)
+        if process_uses_path(destination) or file_manifest(source) != expected or file_manifest(destination) != actual:
+            raise RuntimeError("模型文件发生变化，停止补全")
+        for name in missing:
+            target = destination / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            os.link(staging / name, target, follow_symlinks=False)
+            (staging / name).unlink()
+        shutil.rmtree(staging)
+    print(f"已补全 {len(missing)} 个文件。")
+    return destination
 
 
 def launch_model(target: dict[str, Any], launcher: Path) -> None:
@@ -768,15 +850,18 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
         local_ok = internal is not None and valid_quantization(internal)
         external_ok = external is not None and valid_quantization(external)
         if local_ok:
-            state = "已装载" if external_ok else "仅内置"
+            state = "已装载" if external_ok else ("待补视觉文件" if external is not None and visual_only_quantization(external) else "仅内置")
         elif internal is not None:
             state = "内置异常"
         elif external_ok:
             state = "未装载"
+        elif external is not None and visual_only_quantization(external):
+            state = "仅视觉文件（需主模型）"
         else:
             state = "文件异常"
         result.append((relative, internal, external, state))
-    rank = {"已装载": 0, "仅内置": 0, "未装载": 1, "内置异常": 2, "文件异常": 3}
+    rank = {"已装载": 0, "仅内置": 0, "待补视觉文件": 0, "未装载": 1, "内置异常": 2,
+            "仅视觉文件（需主模型）": 3, "文件异常": 3}
     return sorted(result, key=lambda row: (rank[row[3]], str(row[0]).casefold()))
 
 
@@ -800,10 +885,35 @@ def publish_model(launcher: Path) -> None:
         if selected is None:
             return
         relative, internal, external, state = selected
-        if internal is not None and valid_quantization(internal):
+        external_full = external is not None and valid_quantization(external)
+        external_visual = external is not None and visual_only_quantization(external)
+        if internal is not None and external is not None and repository is not None and (external_full or external_visual) and (external_visual or not is_loaded(external, internal)):
+            expected, actual = file_manifest(external), file_manifest(internal)
+            missing = sorted(set(expected) - set(actual))
+            differing = sorted(name for name in expected.keys() & actual.keys() if expected[name] != actual[name])
+            extra = sorted(set(actual) - set(expected)) if external_full else []
+            print(f"\n内置模型与仓库不一致：缺少 {len(missing)} 个、大小不符 {len(differing)} 个、多出 {len(extra)} 个文件。")
+            for name in missing[:10]:
+                print("  缺少：" + name)
+            if differing or extra:
+                print("补全只处理缺失文件；现有冲突文件需要核查或覆盖。")
+            print("  1. 补全缺失文件")
+            if external_full:
+                print("  2. 覆盖内置量化目录（先复制并校验，需停止 Splash）")
+            print("  0. 返回")
+            decision = input("请选择 [1/2/0]：").strip()
+            if decision == "1":
+                destination = complete_quantization(external, repository, local)
+            elif decision == "2" and external_full:
+                if input(f"确认覆盖内置目录 {internal}？[y/N]：").strip().lower() != "y":
+                    return
+                destination = copy_quantization(external, repository, local, overwrite=True)
+            else:
+                return
+        elif internal is not None and valid_quantization(internal):
             destination = internal
         elif internal is not None:
-            print("内置正式目录不完整，保留现有文件，请先人工检查。")
+            print("内置目录不完整且外置仓库没有完整副本，无法安全补全或覆盖。")
             return
         elif external is not None and repository is not None and valid_quantization(external):
             destination = copy_quantization(external, repository, local)
