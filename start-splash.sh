@@ -1165,7 +1165,7 @@ fi
 
 if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "检测到端口 $PORT 被占用，正在确认是否为之前启动的 Splash……"
-  if PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
+  PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
 import subprocess
 import sys
 import splash_process
