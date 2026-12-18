@@ -1048,17 +1048,45 @@ def manage_smb_share() -> None:
     subprocess.run([sys.executable, str(helper)], check=False)
 
 
-def model_repository_menu() -> None:
+def check_repository_models() -> None:
+    repository = repository_path()
+    try:
+        repository = active_repository()
+        folders = model_directories(repository)
+    except (ValueError, RuntimeError) as exc:
+        print(f"读取模型仓库失败：{exc}")
+        return
+    except OSError as exc:
+        report_repository_access_error(repository, exc)
+        return
+    if not folders:
+        print("仓库中没有模型文件夹。")
+        return
+    for folder in folders:
+        try:
+            versions = child_directories(folder)
+            issues = (["缺少量化版本目录"] if not versions else [])
+            for version in versions:
+                issues.extend(f"{version.name}: {issue}" for issue in check_model_folder(version))
+            target_count = len(versions)
+        except OSError as exc:
+            report_repository_access_error(folder, exc)
+            continue
+        if issues:
+            print(f"\n[异常] {folder.relative_to(repository)}")
+            for issue in issues:
+                print("  - " + issue)
+        else:
+            print(f"[正常] {folder.relative_to(repository)} · {target_count} 个量化版本")
+
+
+def model_path_menu() -> None:
     while True:
-        repository = repository_path()
-        print("\n========== 模型仓库 ==========")
+        print("\n========== 仓库路径配置 ==========")
         print(f"内置模型目录：{local_models_dir()}")
-        print(f"外置模型仓库：{repository if repository else '未设置'}")
+        print(f"外置模型仓库：{repository_path() or '未设置'}")
         print("  1. 设置 / 更换外置模型仓库")
-        print("  2. 查看仓库模型")
-        print("  3. 检查模型文件完整性")
-        print("  4. 设置 / 更换内置模型目录")
-        print("  5. SMB 网络共享（无桌面模式）")
+        print("  2. 设置 / 更换内置模型目录")
         print("  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1066,43 +1094,41 @@ def model_repository_menu() -> None:
         if choice == "1":
             ask_path()
         elif choice == "2":
+            ask_local_models_dir()
+        else:
+            print("无效选项。")
+
+
+def model_management_menu(launcher: Path) -> None:
+    while True:
+        print("\n========== 模型管理 ==========")
+        print(f"内置模型目录：{local_models_dir()}")
+        print(f"外置模型仓库：{repository_path() or '未设置'}")
+        print("  1. 发布模型")
+        print("  2. 卸载模型")
+        print("  3. 查看仓库模型")
+        print("  4. 检查模型完整性")
+        print("  5. 仓库路径配置")
+        print("  6. SMB 网络共享（无桌面模式）")
+        print("  0. 返回")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return
+        if choice == "1":
+            publish_model(launcher)
+        elif choice == "2":
+            uninstall_model()
+        elif choice == "3":
             try:
                 show_repo_models(active_repository())
             except (OSError, ValueError, RuntimeError) as exc:
                 print(f"读取模型仓库失败：{exc}")
         elif choice == "4":
-            ask_local_models_dir()
+            check_repository_models()
         elif choice == "5":
+            model_path_menu()
+        elif choice == "6":
             manage_smb_share()
-        elif choice == "3":
-            try:
-                repository = active_repository()
-                folders = model_directories(repository)
-            except (ValueError, RuntimeError) as exc:
-                print(f"读取模型仓库失败：{exc}")
-                continue
-            except OSError as exc:
-                report_repository_access_error(repository, exc)
-                continue
-            if not folders:
-                print("仓库中没有模型文件夹。")
-                continue
-            for folder in folders:
-                try:
-                    versions = child_directories(folder)
-                    issues = (["缺少量化版本目录"] if not versions else [])
-                    for version in versions:
-                        issues.extend(f"{version.name}: {issue}" for issue in check_model_folder(version))
-                    target_count = len(versions)
-                except OSError as exc:
-                    report_repository_access_error(folder, exc)
-                    continue
-                if issues:
-                    print(f"\n[异常] {folder.relative_to(repository)}")
-                    for issue in issues:
-                        print("  - " + issue)
-                else:
-                    print(f"[正常] {folder.relative_to(repository)} · {target_count} 个量化版本")
         else:
             print("无效选项。")
 
@@ -1273,11 +1299,9 @@ def main() -> int:
             except OSError:
                 pass
         print("\n  1. 升级 Splash")
-        print("  2. 发布模型")
-        print("  3. 卸载模型")
-        print("  4. 模型仓库")
-        print("  5. 清理 Splash 缓存")
-        print("  6. 停止 Splash 服务")
+        print("  2. 模型管理")
+        print("  3. 清理 Splash 缓存")
+        print("  4. 停止 Splash 服务")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1285,17 +1309,13 @@ def main() -> int:
         if choice == "1":
             upgrade_splash()
         elif choice == "2":
-            publish_model(launcher)
+            model_management_menu(launcher)
         elif choice == "3":
-            uninstall_model()
-        elif choice == "4":
-            model_repository_menu()
-        elif choice == "5":
             clean_splash_cache()
-        elif choice == "6":
+        elif choice == "4":
             stop_splash_service(launcher)
         else:
-            print("无效选项，请输入 0–6。")
+            print("无效选项，请输入 0–4。")
 
 
 if __name__ == "__main__":
