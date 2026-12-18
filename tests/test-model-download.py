@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import model_download_hf as hf
@@ -103,7 +103,147 @@ class ModelDownloadTest(unittest.TestCase):
         self.assertEqual(hf.groups("author/model", [entry("model-Q4_K_M-00001-of-00002.gguf")]), {})
 
     def test_duplicate_model_variants_not_silently_combined(self):
-        self.assertEqual(hf.groups("author/model", [entry("a-Q4_K_M.gguf"), entry("b-Q4_K_M.gguf")]), {})
+        variants = hf.groups("author/model", [entry("a-Q4_K_M.gguf"), entry("b-Q4_K_M.gguf")])
+        self.assertEqual(len(variants), 2)
+        self.assertEqual({files[0]["remote"] for files in variants.values()},
+                         {"a-Q4_K_M.gguf", "b-Q4_K_M.gguf"})
+
+    def test_atomicchat_real_repository_names(self):
+        # Snapshot of the actual public repository at 91379ee79ca18743a7345f79ef40b70574eca8cb.
+        names = """Qwen4-35B-A3B-AD-25.49GB-NoMTP.gguf
+Qwen4-35B-A3B-AD-27.64GB-NoMTP.gguf
+Qwen4-35B-A3B-AD-IQ1-NoMTP.gguf
+Qwen4-35B-A3B-AD-IQ1-PLE4-Mixed-v1-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ1-PLE4-Mixed-v1-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ1-Quality-v4-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ1-Quality-v4-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ1-Quality-v5-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ1-Quality-v5-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2-NoMTP.gguf
+Qwen4-35B-A3B-AD-IQ2-PLE4-Mixed-v1-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2-PLE4-Mixed-v1-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2-Quality-v3-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2-Quality-v3-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2_XS-PLE-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2_XS-PLE-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2_XXS-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ2_XXS-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ3-NoMTP.gguf
+Qwen4-35B-A3B-AD-IQ3-Quality-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ3-Quality-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ3_S-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ3_S-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ4_XS-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ4_XS-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ4_XS-v2-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-IQ4_XS-v2-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4-NoMTP.gguf
+Qwen4-35B-A3B-AD-Q4-Quality-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4-Quality-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4_K_M-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4_K_M-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4_K_M-Compact-v2-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4_K_M-Compact-v2-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q4_K_M-v2.gguf
+Qwen4-35B-A3B-AD-Q5-NoMTP.gguf
+Qwen4-35B-A3B-AD-Q5-Quality-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-Q5-Quality-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q5_K_M.gguf
+Qwen4-35B-A3B-AD-Q6-NoMTP.gguf
+Qwen4-35B-A3B-AD-Q6-Quality-00001-of-00002.gguf
+Qwen4-35B-A3B-AD-Q6-Quality-00002-of-00002.gguf
+Qwen4-35B-A3B-AD-Q6_K.gguf
+Qwen4-35B-A3B-BF16-00001-of-00003.gguf
+Qwen4-35B-A3B-BF16-00002-of-00003.gguf
+Qwen4-35B-A3B-BF16-00003-of-00003.gguf
+Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf
+Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf
+dflash2/dflash2-Qwen4-35B-A3B-Q4-K-Mixed.gguf
+dflash2/dflash2-Qwen4-35B-A3B-Q8_0.gguf
+mmproj-Qwen4-35B-A3B-BF16.gguf
+mmproj-Qwen4-35B-A3B-F16.gguf""".splitlines()
+        variants, stats, issues = hf.scan_groups("AtomicChat/Qwen4-35B-A3B-GGUF", [entry(n) for n in names])
+        self.assertEqual((stats["gguf"], stats["primary_files"], stats["visual"], stats["auxiliary"],
+                          stats["variants"], stats["primary_selected"]), (52, 48, 2, 2, 29, 48))
+        self.assertFalse(issues)
+        for name in ("AD-IQ4_XS", "AD-IQ4_XS-v2", "AD-Q4_K_M", "AD-Q4_K_M-Compact-v2",
+                     "AD-Q4_K_M-v2", "AD-Q4-NoMTP", "AD-25.49GB-NoMTP"):
+            self.assertIn(name, variants)
+        self.assertEqual(len(variants["AD-IQ4_XS-v2"]), 2)
+
+    def test_unknown_names_and_nested_collision_and_missing_shard(self):
+        files = [entry("a/Q4_K_M/model-00001-of-00002.gguf"),
+                 entry("a/Q4_K_M/model-00002-of-00002.gguf"),
+                 entry("b/Q4_K_M/model.gguf"), entry("experiment/custom-build.gguf"),
+                 entry("broken/model-Q5_K_M-00002-of-00002.gguf"),
+                 entry("model-Q8_0-MTP-v2.gguf"), entry("mtp/draft-Q4.gguf")]
+        variants, stats, issues = hf.scan_groups("author/model", files)
+        self.assertEqual(len(variants), 4)
+        self.assertEqual(stats["invalid"], 1)
+        self.assertEqual(stats["auxiliary"], 1)
+        self.assertIn("custom-build", variants)
+        self.assertIn("Q8_0-MTP-v2", variants)
+        self.assertEqual(len([n for n in variants if n.startswith("Q4_K_M--")]), 2)
+        self.assertEqual(variants, hf.groups("author/model", list(reversed(files))))
+        self.assertIn("分片", issues[0][1])
+
+    def test_pinned_tree_pagination_recursion_and_manifest_conversion(self):
+        def page(items, link=""):
+            response = MagicMock()
+            response.__enter__.return_value = response
+            response.read.return_value = json.dumps(items)
+            response.headers = {"Link": link}
+            return response
+        rev = "a" * 40
+        base = hf.OFFICIAL + "/api/models/author/model/tree/" + rev
+        first = {"type": "file", "path": "foo/Q4_K_M/model.gguf", "size": 10, "oid": "b"*40,
+                 "lfs": {"oid": "c"*64, "size": 10}}
+        second = {"type": "file", "path": "nested/data.txt", "size": 3, "oid": "d"*40}
+        replies = [page([first], f'<{base}?cursor=2>; rel="next"'), page([second])]
+        with patch.object(hf, "urlopen", side_effect=replies) as request, \
+                patch.object(hf, "api", return_value={"sha": rev, "siblings": []}):
+            version, siblings = hf.model_info(hf.OFFICIAL, "author/model")
+        self.assertEqual(version, rev)
+        self.assertEqual(len(siblings), 2)
+        self.assertIn("recursive=true", request.call_args_list[0].args[0].full_url)
+        self.assertEqual(hf.manifest_file(siblings[0], "model.gguf")["sha256"], "c"*64)
+        with patch.object(hf, "urlopen", return_value=page([], '<https://evil.invalid/next>; rel="next"')):
+            with self.assertRaises(ValueError):
+                hf.repository_tree(hf.OFFICIAL, "author/model", rev, "private-token")
+
+    def test_legacy_target_reused_only_on_matching_files(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu", Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        repo = "AtomicChat/Qwen4-35B-A3B-GGUF"
+        variants = hf.groups(repo, [entry("Qwen4-35B-A3B-AD-Q4-Quality.gguf"), entry("Qwen4-35B-A3B-AD-Q4-NoMTP.gguf")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            identity = {"uuid": "test", "relative": "models"}
+            task = {"repository": identity, "repo": repo, "quant": "Q4", "files": variants["AD-Q4-Quality"]}
+            targets = menu.existing_target_names(variants, root, repo, identity, [task])
+            self.assertEqual(targets["AD-Q4-Quality"], "Q4")
+            self.assertEqual(targets["AD-Q4-NoMTP"], "AD-Q4-NoMTP")
+            self.assertEqual(menu.existing_target_names(variants, root, repo, identity, [])["AD-Q4-Quality"], "AD-Q4-Quality")
+            d = root / repo / "Q4"
+            d.mkdir(parents=True)
+            (d / variants["AD-Q4-Quality"][0]["name"]).write_bytes(b"weights")
+            self.assertEqual(menu.existing_target_names(variants, root, repo, identity, [])["AD-Q4-Quality"], "Q4")
+            # A new canonical Q4 must not collide with the legacy AD-Q4-Quality folder/task.
+            combined = dict(variants, Q4=[hf.manifest_file(entry("model-Q4.gguf"), "model-Q4.gguf")])
+            targets = menu.existing_target_names(combined, root, repo, identity, [task])
+            self.assertEqual(targets["AD-Q4-Quality"], "Q4")
+            self.assertNotEqual(targets["Q4"], "Q4")
+            self.assertEqual(len(set(targets.values())), len(targets))
+
+    def test_nomtp_models_validate_in_publishing_repository(self):
+        spec = importlib.util.spec_from_file_location("model_publish", Path(__file__).resolve().parents[1] / "lib/model-publish.py")
+        pub = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(pub)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "Qwen4-35B-A3B-AD-Q4-NoMTP.gguf").write_bytes(b"weights")
+            self.assertEqual(pub.check_model_folder(root), [])
 
     def test_mlx_manifest(self):
         group = hf.groups("author/model-4bit", [entry("config.json"), entry("model.safetensors"),
