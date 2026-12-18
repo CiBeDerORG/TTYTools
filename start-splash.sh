@@ -35,7 +35,7 @@ usage() {
   ./start-splash.sh --status      查询 Splash 状态及装载进度
   ./start-splash.sh --stop        请求 Splash 正常关闭并等待退出
   --background                   后台运行（默认）
-  --gpu-memory GB                设置 GPU 内存上限，支持 17–24，默认 21
+  --gpu-memory GB                设置 GPU 内存上限，支持 17–24，默认 23
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
@@ -340,13 +340,13 @@ show_keychain_save_warning() {
 if [[ -n "$CLI_GPU_MEMORY" ]]; then
   MEMORY_GB="$CLI_GPU_MEMORY"
 elif [[ "$AUTO" -eq 1 ]]; then
-  MEMORY_GB=21
+  MEMORY_GB=23
 else
   echo
   echo "GPU 内存上限（同时设置 macOS 系统级和 Splash 级别）"
   echo "可选：17G / 18G / 19G / 20G / 21G / 22G / 23G / 24G"
   while true; do
-    read -r -p "请选择 [17-24，直接回车默认 21G]：" memory_input
+    read -r -p "请选择 [17-24，直接回车默认 23G]：" memory_input
     memory_input="${memory_input:-21}"
     if [[ "$memory_input" =~ ^(17|18|19|20|21|22|23|24)$ ]]; then
       MEMORY_GB="$memory_input"
