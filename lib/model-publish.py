@@ -1080,36 +1080,11 @@ def check_repository_models() -> None:
             print(f"[正常] {folder.relative_to(repository)} · {target_count} 个量化版本")
 
 
-def model_path_menu() -> None:
+def publishing_menu(launcher: Path) -> None:
     while True:
-        print("\n========== 仓库路径配置 ==========")
-        print(f"内置模型目录：{local_models_dir()}")
-        print(f"外置模型仓库：{repository_path() or '未设置'}")
-        print("  1. 设置 / 更换外置模型仓库")
-        print("  2. 设置 / 更换内置模型目录")
-        print("  0. 返回")
-        choice = input("请选择：").strip()
-        if choice == "0":
-            return
-        if choice == "1":
-            ask_path()
-        elif choice == "2":
-            ask_local_models_dir()
-        else:
-            print("无效选项。")
-
-
-def model_management_menu(launcher: Path) -> None:
-    while True:
-        print("\n========== 模型管理 ==========")
-        print(f"内置模型目录：{local_models_dir()}")
-        print(f"外置模型仓库：{repository_path() or '未设置'}")
+        print("\n========== 模型发布 ==========")
         print("  1. 发布模型")
         print("  2. 卸载模型")
-        print("  3. 查看仓库模型")
-        print("  4. 检查模型完整性")
-        print("  5. 仓库路径配置")
-        print("  6. SMB 网络共享（无桌面模式）")
         print("  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1118,16 +1093,36 @@ def model_management_menu(launcher: Path) -> None:
             publish_model(launcher)
         elif choice == "2":
             uninstall_model()
-        elif choice == "3":
+        else:
+            print("无效选项。")
+
+
+def repository_menu() -> None:
+    while True:
+        print("\n========== 模型仓库 ==========")
+        print(f"内置模型目录：{local_models_dir()}")
+        print(f"外置模型仓库：{repository_path() or '未设置'}")
+        print("  1. 查看仓库模型")
+        print("  2. 检查模型文件完整性")
+        print("  3. 设置 / 更换外置模型仓库")
+        print("  4. 设置 / 更换内置模型目录")
+        print("  5. SMB 网络共享")
+        print("  0. 返回")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return
+        if choice == "1":
             try:
                 show_repo_models(active_repository())
             except (OSError, ValueError, RuntimeError) as exc:
                 print(f"读取模型仓库失败：{exc}")
-        elif choice == "4":
+        elif choice == "2":
             check_repository_models()
+        elif choice == "3":
+            ask_path()
+        elif choice == "4":
+            ask_local_models_dir()
         elif choice == "5":
-            model_path_menu()
-        elif choice == "6":
             manage_smb_share()
         else:
             print("无效选项。")
@@ -1270,50 +1265,77 @@ def stop_splash_service(launcher: Path) -> None:
         print(f"无法执行 Splash 停止命令：{exc}")
 
 
+def splash_service_menu(launcher: Path) -> None:
+    while True:
+        print("\n========== Splash 服务管理 ==========")
+        print("  1. 启动 Splash")
+        print("  2. 停止 Splash")
+        print("  3. 查看运行状态")
+        print("  4. 实时查看日志")
+        print("  5. 升级 Splash")
+        print("  6. 清理 Splash 缓存")
+        print("  0. 返回")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return
+        if choice == "2":
+            stop_splash_service(launcher)
+        elif choice == "5":
+            upgrade_splash()
+        elif choice == "6":
+            clean_splash_cache()
+        elif choice in ("1", "3", "4"):
+            args = ["bash", str(launcher)]
+            if choice != "1":
+                port = input("Splash 服务端口 [8000]：").strip() or "8000"
+                if not port.isascii() or not port.isdecimal() or len(port) > 5 or not 1 <= int(port) <= 65535:
+                    print("端口无效，请输入 1–65535。")
+                    continue
+                args.extend(["--status" if choice == "3" else "--logs", "--port", str(int(port))])
+            try:
+                result = subprocess.run(args, check=False)
+                if result.returncode:
+                    print(f"Splash 命令退出，状态码：{result.returncode}")
+            except KeyboardInterrupt:
+                print("\n已结束当前操作。")
+            except OSError as exc:
+                print(f"Splash 命令执行失败：{exc}")
+        else:
+            print("无效选项。")
+
+
 def main() -> int:
     if sys.platform != "darwin":
-        print("模型发布功能目前仅支持 macOS。")
+        print("模型管理功能目前仅支持 macOS。")
         return 1
     launcher = Path(sys.argv[1]).expanduser().resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parent.parent / "start-splash.sh"
-    try:
-        models_dir = local_models_dir()
-        validate_distinct_roots(models_dir, repository_path())
-        models_dir.mkdir(parents=True, exist_ok=True)
-    except (OSError, ValueError) as exc:
-        print("内置模型目录配置错误：" + str(exc))
-        return 1
-
     while True:
-        print("\n========================================")
-        print("          TTYTools · 模型发布")
-        print("========================================")
-        print("内置模型目录：" + str(local_models_dir()))
-        repository = repository_path()
-        print("外置模型仓库：" + (str(repository) if repository else "未设置"))
-        total, free = common.capacity(local_models_dir())
-        print(f"内置磁盘可用：{common.format_size(free)} / {common.format_size(total)}")
-        if repository and repository.is_dir():
-            try:
-                total, free = common.capacity(repository)
-                print(f"外置磁盘可用：{common.format_size(free)} / {common.format_size(total)}")
-            except OSError:
-                pass
-        print("\n  1. 升级 Splash")
-        print("  2. 模型管理")
-        print("  3. 清理 Splash 缓存")
-        print("  4. 停止 Splash 服务")
+        print("\n========== TTYTools · 模型管理 ==========")
+        print("  1. 模型发布")
+        print("  2. 模型下载（aria2）")
+        print("  3. 模型仓库")
+        print("  4. Splash 服务管理")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
             return 0
         if choice == "1":
-            upgrade_splash()
+            publishing_menu(launcher)
         elif choice == "2":
-            model_management_menu(launcher)
+            helper = Path(__file__).resolve().with_name("model-download.py")
+            if not helper.is_file():
+                print(f"模型下载模块缺失：{helper}")
+                continue
+            try:
+                subprocess.run([sys.executable, str(helper)], check=False)
+            except KeyboardInterrupt:
+                print("\n已返回模型管理。")
+            except OSError as exc:
+                print(f"模型下载模块执行失败：{exc}")
         elif choice == "3":
-            clean_splash_cache()
+            repository_menu()
         elif choice == "4":
-            stop_splash_service(launcher)
+            splash_service_menu(launcher)
         else:
             print("无效选项，请输入 0–4。")
 
