@@ -224,10 +224,8 @@ def config_menu():
 
 def service_menu():
     while True:
-        status = subprocess.run(["/bin/launchctl", "print", queue.domain() + "/" + queue.AGENT],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode
         print("\n========== aria2 服务管理 ==========")
-        print("服务：" + ("已注册" if status == 0 else "未启动"))
+        print("服务：" + queue.service_status())
         print("  1. 安装 / 启动服务\n  2. 停止服务（保留任务）\n  3. 查看日志\n  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":

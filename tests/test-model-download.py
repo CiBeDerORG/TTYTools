@@ -1,6 +1,9 @@
 import hashlib
 import importlib.util
 import json
+import os
+import plistlib
+import subprocess
 import shutil
 import sys
 import tempfile
@@ -130,6 +133,84 @@ class ModelDownloadTest(unittest.TestCase):
         self.assertIn("auto-file-renaming=false", config)
         self.assertIn("continue=true", config)
         self.assertIn("rpc-secret=secret", config)
+
+
+    def test_bootstrap_failure_falls_back_without_duplicate_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            plist = root / "agent.plist"
+            def ctl(*args):
+                if args[0] == "enable":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "bootstrap":
+                    return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5: Input/output error")
+                return subprocess.CompletedProcess(args, 1, "", "not found")
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=plist), \
+                    patch.object(queue, "launchctl", side_effect=ctl), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "start_detached") as detached:
+                queue.service_start()
+                detached.assert_called_once()
+                self.assertFalse(plist.exists())
+                self.assertIn("Bootstrap failed: 5", queue.LOG.read_text())
+                with queue.lock("worker"):
+                    queue.service_start()
+                detached.assert_called_once()
+
+    def test_existing_plist_is_rebuilt_when_unloaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            plist = root / "agent.plist"
+            plist.write_bytes(b"old invalid plist")
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=plist):
+                queue.install_agent()
+                data = plistlib.loads(plist.read_bytes())
+                self.assertEqual(data["ProgramArguments"][0], sys.executable)
+                self.assertEqual(data["ProgramArguments"][-1], "--worker")
+                self.assertEqual(plist.stat().st_mode & 0o777, 0o600)
+
+    def test_gui_domain_already_registered_no_detached_duplicate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            target = "gui/" + str(os.getuid()) + "/" + queue.AGENT
+            def ctl(*args):
+                return subprocess.CompletedProcess(args, 0 if args == ("print", target) else 1, "", "")
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "launchctl", side_effect=ctl), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "wait_worker", return_value=True), \
+                    patch.object(queue, "start_detached") as detached:
+                queue.service_start()
+                detached.assert_not_called()
+
+    def test_detached_worker_starts_and_stops_cooperatively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            root = home / ".config/ttytools/aria2"
+            log = home / "aria2.log"
+            with patch.dict(os.environ, {"HOME": str(home)}), \
+                    patch.object(queue, "ROOT", root), \
+                    patch.object(queue, "LOG", log), \
+                    patch.object(queue, "registered_target", return_value=None):
+                queue.prepare()
+                # No launchctl or aria2 invocation required: queue is empty.
+                try:
+                    proc = queue.start_detached()
+                    self.assertTrue(queue.worker_running())
+                    self.assertEqual(queue.service_status(), "运行中（SSH 后台）")
+                    self.assertTrue(queue.service_stop())
+                    self.assertFalse(queue.worker_running())
+                    self.assertEqual(proc.wait(timeout=5), 0)
+                    self.assertFalse((root / "worker.stop").exists())
+                finally:
+                    if queue.worker_running():
+                        (root / "worker.stop").touch()
+                        queue.wait_worker(False, timeout=10)
 
 
     @unittest.skipUnless(shutil.which("aria2c"), "aria2c not installed")

@@ -1,4 +1,4 @@
-"""Durable aria2 model download queue and launchd worker."""
+"""Durable aria2 model download queue with launchd and SSH worker support."""
 import contextlib
 import fcntl
 import importlib.util
@@ -23,6 +23,7 @@ AGENT = "org.cibeder.ttytools.model-download"
 DEFAULTS = {"endpoint": hf.OFFICIAL, "concurrent": 3, "connections": 16,
             "port": 6800, "limit": "0"}
 STOP = False
+DETACHED_PROCESS = None
 ACTIVE = {"starting", "downloading", "verifying", "pausing", "cancelling"}
 
 
@@ -343,7 +344,7 @@ def run_task(task):
             gids = {}
             auth = hf.token() if task["endpoint"] == hf.OFFICIAL else ""
             for file in pending:
-                if STOP or get_task(task_id)["desired"] != "run":
+                if stopping() or get_task(task_id)["desired"] != "run":
                     return
                 guard()
                 url = hf.resolve_url(task["endpoint"], task["repo"], task["revision"], file["remote"])
@@ -358,7 +359,7 @@ def run_task(task):
                 gids[rpc(config, secret, "aria2.addUri", [[url], options])] = file
             update(task_id, state="downloading", done=done, speed=0)
             while True:
-                if STOP or get_task(task_id)["desired"] != "run":
+                if stopping() or get_task(task_id)["desired"] != "run":
                     return
                 guard()
                 count, speed, complete = done, 0, True
@@ -377,7 +378,7 @@ def run_task(task):
         if process:
             stop_process(process, config, secret)
         conf.unlink(missing_ok=True)
-    if STOP or get_task(task_id)["desired"] != "run":
+    if stopping() or get_task(task_id)["desired"] != "run":
         return
     update(task_id, state="verifying", speed=0)
     log(task, "文件下载完成，正在校验")
@@ -390,7 +391,7 @@ def run_task(task):
     guard()
     with lock("queue"):
         latest = get_task(task_id)
-        if latest["desired"] != "run" or STOP:
+        if latest["desired"] != "run" or stopping():
             return
         if dest.exists() or dest.resolve() != dest:
             raise RuntimeError("正式目录已存在或路径异常，拒绝覆盖")
@@ -401,6 +402,10 @@ def run_task(task):
         latest.update(state="complete", done=task["total"], speed=0, updated=time.time())
         write_json(task_path(task_id), latest)
     log(task, "模型已入库")
+
+
+def stopping():
+    return STOP or (ROOT / "worker.stop").exists()
 
 
 def request_stop(signum, frame):
@@ -440,16 +445,18 @@ def claim(task_id):
 def worker():
     signal.signal(signal.SIGTERM, request_stop)
     signal.signal(signal.SIGINT, request_stop)
+    signal.signal(signal.SIGHUP, signal.SIG_IGN)
     with lock("worker", blocking=False):
+        print(f"下载 Worker 已启动（PID {os.getpid()}）", flush=True)
         # Reconcile unfinished states after the previous worker has exited.
         for task in tasks():
             if task["state"] in ACTIVE:
                 settle(task["id"])
-        while not STOP:
+        while not stopping():
             candidates = [t for t in tasks() if t["desired"] == "run" and
                           t["state"] in ("queued", "waiting_disk")]
             for candidate in candidates:
-                if STOP:
+                if stopping():
                     break
                 task = claim(candidate["id"])
                 if task is None:
@@ -460,7 +467,7 @@ def worker():
                         mounted_repository(task["repository"])
                     except (OSError, RuntimeError, ValueError, KeyError) as exc:
                         raise DiskUnavailable("外置磁盘未挂载或不可访问") from exc
-                    if not STOP and get_task(task["id"])["desired"] == "run":
+                    if not stopping() and get_task(task["id"])["desired"] == "run":
                         run_task(task)
                 except DiskUnavailable as exc:
                     outcome, error = "waiting_disk", str(exc)
@@ -472,7 +479,7 @@ def worker():
                     outcome, error = "failed", message
                 finally:
                     settle(task["id"], outcome, error)
-            if not STOP:
+            if not stopping():
                 time.sleep(3)
 
 
@@ -546,8 +553,96 @@ def domain():
     return "user/" + str(os.getuid())
 
 
-def launchctl(*args, check=True):
-    return subprocess.run(["/bin/launchctl", *args], check=check)
+def launchctl(*args):
+    return subprocess.run(["/bin/launchctl", *args], capture_output=True,
+                          text=True, timeout=15, check=False)
+
+
+def registered_target():
+    # A graphical login may already have loaded the same job in gui/<uid>.
+    for name in (domain(), "gui/" + str(os.getuid())):
+        target_name = name + "/" + AGENT
+        if launchctl("print", target_name).returncode == 0:
+            return target_name
+    return None
+
+
+def worker_running():
+    global DETACHED_PROCESS
+    if DETACHED_PROCESS is not None and DETACHED_PROCESS.poll() is not None:
+        DETACHED_PROCESS = None
+    try:
+        with lock("worker", blocking=False):
+            return False
+    except BlockingIOError:
+        return True
+
+
+def wait_worker(running, timeout=10, process=None):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if worker_running() == running:
+            return True
+        if process is not None and process.poll() is not None:
+            return False
+        time.sleep(0.2)
+    return worker_running() == running
+
+
+def service_status():
+    registered = registered_target()
+    if worker_running():
+        if (ROOT / "worker.stop").exists():
+            return "正在停止（保存断点）"
+        return "运行中（LaunchAgent）" if registered else "运行中（SSH 后台）"
+    return "已注册，Worker 未运行" if registered else "未启动"
+
+
+def service_log(message):
+    line = time.strftime("%Y-%m-%d %H:%M:%S") + " INFO [MODEL_DOWNLOAD_SERVICE] " + message
+    print(line, flush=True)
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(line + "\n")
+
+
+def install_agent():
+    plist = agent_path()
+    plist.parent.mkdir(parents=True, exist_ok=True)
+    # Rewrite an unloaded plist so an old install path or Python path cannot
+    # silently break bootstrap after moving/updating the toolbox.
+    payload = plistlib.dumps({
+        "Label": AGENT, "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "--worker"],
+        "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
+        "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG),
+        "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
+        "WorkingDirectory": str(ROOT),
+    })
+    temp = plist.with_name("." + plist.name + "." + secrets.token_hex(6))
+    try:
+        with os.fdopen(os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(payload)
+        os.replace(temp, plist)
+    finally:
+        temp.unlink(missing_ok=True)
+    return plist
+
+
+def start_detached():
+    global DETACHED_PROCESS
+    # No root, no terminal and no user GUI launchd domain required. The
+    # worker lock is shared with launchd so the queue cannot run twice.
+    env = dict(os.environ)
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:" + env.get("PATH", "")
+    with LOG.open("a", encoding="utf-8") as output:
+        proc = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), "--worker"],
+                                cwd=ROOT, stdin=subprocess.DEVNULL, stdout=output,
+                                stderr=subprocess.STDOUT, start_new_session=True,
+                                env=env)
+    DETACHED_PROCESS = proc
+    if not wait_worker(True, process=proc):
+        raise RuntimeError(f"SSH 后台 Worker 未启动，请查看服务日志：{LOG}")
+    service_log("下载服务已启动（SSH 后台模式；重启 Mac 后请重新启动服务）。")
+    return proc
 
 
 def service_start():
@@ -555,34 +650,91 @@ def service_start():
     if not shutil.which("aria2c"):
         raise RuntimeError("未安装 aria2，请先安装")
     LOG.parent.mkdir(parents=True, exist_ok=True)
-    plist = agent_path()
-    plist.parent.mkdir(parents=True, exist_ok=True)
-    if not plist.exists():
-        plist.write_bytes(plistlib.dumps({
-            "Label": AGENT, "ProgramArguments": [sys.executable, str(Path(__file__).resolve()), "--worker"],
-            "RunAtLoad": True, "KeepAlive": True, "ThrottleInterval": 10,
-            "StandardOutPath": str(LOG), "StandardErrorPath": str(LOG),
-            "EnvironmentVariables": {"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"},
-            "WorkingDirectory": str(ROOT),
-        }))
-        plist.chmod(0o600)
-    # user domain does not require a GUI session; available while the user domain exists.
-    target_name = domain() + "/" + AGENT
-    if subprocess.run(["/bin/launchctl", "print", target_name], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode:
-        launchctl("enable", target_name)
-        launchctl("bootstrap", domain(), str(plist))
-    print("下载服务已启动。")
+    with lock("service"):
+        if worker_running():
+            if (ROOT / "worker.stop").exists():
+                raise RuntimeError("下载服务正在保存断点并停止，请稍后重试")
+            print("下载服务已经运行，无需重复启动。")
+            return
+        (ROOT / "worker.stop").unlink(missing_ok=True)
+        registered = registered_target()
+        if registered:
+            if wait_worker(True):
+                print("下载服务已启动（LaunchAgent）。")
+                return
+            # Unload an unhealthy registration before falling back, otherwise
+            # KeepAlive could repeatedly launch competing workers.
+            result = launchctl("bootout", registered)
+            if result.returncode and registered_target():
+                raise RuntimeError("旧下载服务无法卸载：" + (result.stderr.strip() or str(result.returncode)))
+        plist = install_agent()
+        for name in (domain(), "gui/" + str(os.getuid())):
+            if name.startswith("gui/") and launchctl("print", name).returncode:
+                continue
+            target_name = name + "/" + AGENT
+            result = launchctl("enable", target_name)
+            if result.returncode == 0:
+                result = launchctl("bootstrap", name, str(plist))
+            if result.returncode:
+                service_log(f"launchctl {name} 启动失败（{result.returncode}）："
+                            + (result.stderr.strip() or result.stdout.strip() or "无详细错误"))
+            registered = registered_target()
+            if result.returncode == 0 or registered:
+                if wait_worker(True):
+                    print("下载服务已启动（LaunchAgent）。")
+                    return
+                if registered:
+                    unloaded = launchctl("bootout", registered)
+                    if unloaded.returncode and registered_target():
+                        raise RuntimeError("下载服务已注册但未运行，无法安全切换后台模式：" +
+                                           (unloaded.stderr.strip() or str(unloaded.returncode)))
+        if registered_target():
+            raise RuntimeError("下载服务仍注册在 launchd，拒绝重复启动")
+        plist.unlink(missing_ok=True)
+        service_log("LaunchAgent 不可用，切换到当前用户 SSH 后台模式。")
+        start_detached()
 
 
 def service_stop():
-    target_name = domain() + "/" + AGENT
-    if subprocess.run(["/bin/launchctl", "print", target_name], stdout=subprocess.DEVNULL,
-                      stderr=subprocess.DEVNULL).returncode == 0:
-        launchctl("bootout", target_name)
-    agent_path().unlink(missing_ok=True)
-    print("下载服务已停止；任务与断点保留。")
+    with lock("service"):
+        registered = registered_target()
+        if registered:
+            result = launchctl("bootout", registered)
+            if result.returncode and registered_target():
+                raise RuntimeError("停止下载服务失败：" + (result.stderr.strip() or str(result.returncode)))
+        agent_path().unlink(missing_ok=True)
+        # Cooperative stop avoids signalling a stale/reused PID. run_task
+        # checks this flag and closes aria2 before releasing its worker lock.
+        if worker_running():
+            (ROOT / "worker.stop").touch(mode=0o600, exist_ok=True)
+        if not wait_worker(False, timeout=30):
+            print("已请求停止，正在保存断点，请稍后刷新服务状态。")
+            return False
+        (ROOT / "worker.stop").unlink(missing_ok=True)
+        print("下载服务已停止；任务与断点保留。")
+        return True
 
 
-if __name__ == "__main__" and sys.argv[1:] == ["--worker"]:
-    worker()
+def service_reload():
+    registered = registered_target()
+    if registered:
+        result = launchctl("kill", "SIGTERM", registered)
+        if result.returncode:
+            raise RuntimeError("下载服务重新加载失败：" + (result.stderr.strip() or str(result.returncode)))
+        print("已请求下载服务保存断点并重新加载。")
+    elif worker_running():
+        if service_stop():
+            service_start()
+        else:
+            raise RuntimeError("下载服务仍在停止，请稍后从下载服务菜单重新启动")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--worker"]:
+        worker()
+    elif sys.argv[1:] == ["--service-reload"]:
+        try:
+            service_reload()
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+            print("下载服务重新加载失败：" + str(exc), file=sys.stderr)
+            raise SystemExit(1)

@@ -166,14 +166,9 @@ update_toolbox() {
   fi
   # Ask only our download worker to exit gracefully; launchd reloads it.
   # Splash and all other running services are deliberately left alone.
-  if [ "$(uname -s)" = "Darwin" ]; then
-    local download_agent="user/$(id -u)/org.cibeder.ttytools.model-download"
-    if /bin/launchctl print "$download_agent" >/dev/null 2>&1; then
-      if /bin/launchctl kill SIGTERM "$download_agent"; then
-        printf '已请求下载服务保存断点并重新加载；不会停止 Splash。\n'
-      else
-        printf '下载服务重新加载请求失败，请在下载服务管理中手动重启。\n' >&2
-      fi
+  if [ "$(uname -s)" = "Darwin" ] && command -v python3 >/dev/null 2>&1; then
+    if ! python3 "$SCRIPT_DIR/lib/model_download_queue.py" --service-reload; then
+      printf '下载服务重新加载请求失败，请在下载服务管理中手动重启。\n' >&2
     fi
   fi
   printf '\nTTYTools 更新成功。\n'
