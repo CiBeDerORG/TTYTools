@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Interactive TTYTools model-download menu."""
+import hashlib
 import shutil
 import os
 import select as terminal_select
@@ -9,6 +10,7 @@ import time
 from pathlib import Path
 import model_download_hf as hf
 import model_download_queue as queue
+import model_repository as common
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
           "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "校验中", "complete": "已完成",
@@ -43,6 +45,82 @@ def ensure_aria2():
     return bool(shutil.which("aria2c"))
 
 
+def existing_target_names(variants, root, repo, identity, existing):
+    """Preserve old directory/task names only when their file identity matches."""
+    relevant = [t for t in existing if t["repository"] == identity and t["repo"] == repo]
+    assigned, used = {}, set()
+
+    def main_files(task):
+        return {f["remote"]: f for f in task["files"] if hf.gguf_role(f["remote"]) == "primary"}
+
+    def matches_folder(folder, files):
+        if not queue.verify_directory(folder, files, hashes=False):
+            return False
+        expected = {f["name"].casefold() for f in files}
+        return {p.name.casefold() for p in folder.iterdir()
+                if p.suffix.casefold() == ".gguf" and hf.gguf_role(p.name) == "primary"} == expected
+
+    # Claim exact existing identities first, before assigning fresh names.
+    for name, files in variants.items():
+        expected = {f["remote"]: f for f in files}
+        candidates = [name]
+        candidates += [t["quant"] for t in relevant if main_files(t) == expected]
+        old_names = {hf.legacy_quantization(f["remote"]) for f in files}
+        if len(old_names) == 1:
+            candidates += [n for n in old_names if n]
+        for candidate in dict.fromkeys(candidates):
+            if candidate.casefold() in used:
+                continue
+            hf.component(candidate)
+            tasks = [t for t in relevant if t["quant"].casefold() == candidate.casefold() and main_files(t)]
+            if tasks and any(main_files(t) != expected for t in tasks):
+                continue
+            if tasks or matches_folder(root / repo / candidate, files):
+                assigned[name] = candidate
+                used.add(candidate.casefold())
+                break
+
+    # A legacy directory can occupy another variant's canonical name. Never
+    # assign that directory to two different variants or merge their weights.
+    for name, files in variants.items():
+        if name in assigned:
+            continue
+        expected_names = {f["name"].casefold() for f in files}
+        expected = {f["remote"]: f for f in files}
+        candidate = name
+        suffix = hashlib.sha256("\n".join(sorted(expected)).encode()).hexdigest()[:12]
+        while True:
+            folder = root / repo / candidate
+            occupied = any(t["quant"].casefold() == candidate.casefold() and
+                           main_files(t) and main_files(t) != expected for t in relevant)
+            if folder.is_dir() and not folder.is_symlink():
+                occupied |= any(p.suffix.casefold() == ".gguf" and hf.gguf_role(p.name) == "primary" and
+                                p.name.casefold() not in expected_names for p in folder.iterdir())
+            if candidate.casefold() not in used and not occupied:
+                break
+            candidate = name + "--" + suffix if candidate == name else candidate + "-"
+        assigned[name] = candidate
+        used.add(candidate.casefold())
+    return assigned
+
+
+def discovery_log(repo, revision, stats, issues):
+    summary = (f"repo={repo} revision={revision} GGUF={stats['gguf']} "
+               f"主模型文件={stats['primary_files']} 已分组文件={stats['primary_selected']} "
+               f"模型版本={stats['variants']} 视觉文件={stats['visual']} "
+               f"辅助文件={stats['auxiliary']} 异常组={stats['invalid']}")
+    print("检索统计：" + summary)
+    for stem, reason in issues:
+        print(f"  [未提供下载] {stem}：{reason}")
+    try:
+        logger = common.get_logger("MODEL_DOWNLOAD_DISCOVERY")
+        logger.info("%s", summary)
+        for stem, reason in issues:
+            logger.warning("repo=%s variant=%r reason=%r", repo, stem, reason)
+    except OSError as exc:
+        print("警告：无法写入检索日志：" + type(exc).__name__)
+
+
 def choose_model(search):
     config = queue.settings()
     base = config["endpoint"]
@@ -66,7 +144,8 @@ def choose_model(search):
             return
         repo = hf.repo_id(raw)
     revision, siblings = hf.model_info(base, repo, auth)
-    variants = hf.groups(repo, siblings)
+    variants, stats, issues = hf.scan_groups(repo, siblings)
+    discovery_log(repo, revision, stats, issues)
     visual = hf.projectors(siblings)
     visual_repo = not variants and bool(visual)
     if visual_repo:
@@ -81,10 +160,11 @@ def choose_model(search):
     root = queue.mounted_repository(identity)
     existing = queue.tasks()
     names = list(variants)
+    targets = existing_target_names(variants, root, repo, identity, existing) if not visual_repo else {name: name for name in names}
     print(f"\n模型：{repo}\n版本：{revision}\n外置仓库：{root}")
     for i, name in enumerate(names, 1):
         files = variants[name]
-        dest = root / repo / name
+        dest = root / repo / targets[name]
         state = "未下载"
         if queue.verify_directory(dest, files, hashes=False):
             state = "主模型已下载"
@@ -92,10 +172,12 @@ def choose_model(search):
             state = "主模型缺失或不完整"
         else:
             task = next((t for t in reversed(existing) if t["repository"] == identity and
-                         t["repo"] == repo and t["quant"] == name), None)
+                         t["repo"] == repo and t["quant"] == targets[name]), None)
             if task:
                 state = STATES.get(task["state"], task["state"])
         print(f"  {i:2d}. {name}  {size(sum(f['size'] for f in files))} · {len(files)} 文件 [{state}]")
+        if files:
+            print(f"      {files[0]['remote']}" + (f" · 沿用目录 {targets[name]}" if targets[name] != name else ""))
     answer = input("选择量化版本（逗号多选，A 全选，0 返回）：").strip()
     if answer in ("", "0"):
         return
@@ -129,14 +211,24 @@ def choose_model(search):
     selected = {name: (variants[name] if mode != "visual" else []) +
                 (selected_visual if mode != "model" else []) for name in chosen}
     print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for files in selected.values() for f in files))}")
-    reserved, free = queue.check_batch_space(root, identity, repo, selected)
+    reserved, free = queue.check_batch_space(root, identity, repo, {targets[name]: files for name, files in selected.items()})
     print(f"待下载总容量约 {size(reserved)} · 外置盘可用 {size(free)}")
     if input("创建后台下载任务？[y/N]：").strip().lower() != "y":
         return
     if not ensure_aria2():
         return
     for name in chosen:
-        task_id = queue.enqueue(repo, revision, name, selected[name], base, kind=mode)
+        files = selected[name]
+        # The queue's resume identity includes manifest order. Match it exactly
+        # when reselecting an existing task at the same pinned revision.
+        previous = next((t for t in existing if t["repository"] == identity and
+                         t["repo"] == repo and t["quant"] == targets[name] and
+                         t["revision"] == revision and
+                         {f["remote"]: f for f in t["files"]} ==
+                         {f["remote"]: f for f in files}), None)
+        if previous:
+            files = previous["files"]
+        task_id = queue.enqueue(repo, revision, targets[name], files, base, kind=mode)
         if task_id:
             print(f"任务已就绪：{name} · {task_id}")
     queue.service_start()
