@@ -96,10 +96,11 @@ def normalize_name(value: str) -> str:
 
 
 def is_main_gguf(filename: str) -> bool:
-    name = filename.casefold()
-    return name.endswith(".gguf") and not any(
-        marker in name for marker in ("mmproj", "dflash", "draft", "mtp")
-    )
+    # Use the same auxiliary-file detection as the downloader, notably NoMTP
+    # and quantized MTP-v2 full models must pass the repository integrity check.
+    from model_download_hf import gguf_role
+    return filename.casefold().endswith(".gguf") and gguf_role(filename) == "primary"
+
 
 
 def gguf_identity(filename: str) -> tuple[str, str | None]:
