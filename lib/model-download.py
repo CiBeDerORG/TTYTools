@@ -270,11 +270,13 @@ def task_menu():
             if ensure_aria2():
                 queue.request(t["id"], "run")
                 queue.service_start()
+            input("\n按回车返回当前菜单...")
         elif choice == "3":
             if input("确认取消？临时文件不会自动删除。[y/N]：").lower() == "y":
                 queue.request(t["id"], "cancel")
         elif choice == "4":
             show_logs()
+            input("\n按回车返回当前菜单...")
         elif choice == "5":
             print(f"将停止并删除：{t['repo']}/{t['quant']}（任务 {t['id']}）")
             print("关联文件：该任务在外置仓库 .ttytools-downloads 中的分片及断点文件。")
@@ -359,6 +361,7 @@ def service_menu():
             queue.service_start()
         elif choice == "2":
             queue.service_stop()
+            input("\n按回车返回当前菜单...")
         elif choice == "3":
             show_logs()
 
@@ -377,7 +380,7 @@ def main():
         print("  3. 下载任务管理")
         print("  4. 下载配置")
         print("  5. aria2 服务管理")
-        print("  0. 返回主菜单")
+        print("  0. 返回模型管理")
         try:
             choice = input("请选择：").strip()
             if choice in ("0", ""):
