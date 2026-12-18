@@ -25,7 +25,7 @@ ttytools_model_publish_menu() {
   local result=$?
   if [ "$result" -ne 0 ]; then
     printf "\\n模型发布模块退出，状态码：%s\\n" "$result"
+    pause
   fi
-  pause
   return "$result"
 }
