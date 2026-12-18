@@ -4,6 +4,9 @@
 
 set -euo pipefail
 
+# Resolve this script location before any helper modules are loaded.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 CONFIG_DIR="$HOME/.config/splash-launcher"
 CONFIG_FILE="$CONFIG_DIR/settings.sh"
 KEYCHAIN_SERVICE="com.chatgpt.splash-launcher"
@@ -1165,7 +1168,7 @@ fi
 
 if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
   echo "检测到端口 $PORT 被占用，正在确认是否为之前启动的 Splash……"
-  PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
+  if PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
 import subprocess
 import sys
 import splash_process
@@ -1186,7 +1189,11 @@ if not listeners.issubset(known):
     sys.exit(2)
 splash_process.stop_splash()
 PY
-  stop_result=$?
+  then
+    stop_result=0
+  else
+    stop_result=$?
+  fi
   if [[ "$stop_result" -ne 0 ]]; then
     echo "未能安全关闭占用端口的 Splash，取消本次启动。" >&2
     /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
