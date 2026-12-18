@@ -472,7 +472,10 @@ def smb_menu() -> None:
                 continue
             print("  1. 只读（默认，防止 Windows 误删模型）")
             print("  2. 读写")
+            print("  0. 返回")
             access = input("请选择：").strip()
+            if access == "0":
+                continue
             if access in ("1", "2"):
                 path = Path(str(config.get("path", "")))
                 if not path.is_dir():
@@ -483,10 +486,13 @@ def smb_menu() -> None:
                 print("无效选项。")
         elif choice == "5":
             status()
+            input("\n按回车返回当前菜单...")
         elif choice == "6":
             initialize_smb_user_auth()
+            input("\n按回车返回当前菜单...")
         elif choice == "7":
             test_local_authentication()
+            input("\n按回车返回当前菜单...")
         else:
             print("无效选项，请输入 0–7。")
 
