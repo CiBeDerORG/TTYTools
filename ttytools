@@ -175,36 +175,12 @@ update_toolbox() {
 }
 
 model_management_menu() {
-  local choice
-  while true; do
-    printf '\n========== 模型管理 ==========\n'
-    printf '  1. 模型发布 / 卸载 / 仓库 / Splash 服务\n'
-    printf '  2. 模型下载（aria2）\n'
-    printf '  0. 返回主菜单\n'
-    read -r -p '请选择功能 [0-2]：' choice || return
-    case "$choice" in
-      1)
-        if command -v ttytools_model_publish_menu >/dev/null 2>&1; then
-          ttytools_model_publish_menu
-        else
-          printf '\n模型发布模块文件缺失：%s\n' "$SCRIPT_DIR/lib/model-publish.sh"
-          pause
-        fi
-        ;;
-      2)
-        if [ ! -f "$SCRIPT_DIR/lib/model-download.py" ]; then
-          printf '\n模型下载模块文件缺失：%s\n' "$SCRIPT_DIR/lib/model-download.py"
-        elif ! command -v python3 >/dev/null 2>&1; then
-          printf '\n模型下载需要 Python 3。\n'
-        else
-          python3 "$SCRIPT_DIR/lib/model-download.py"
-        fi
-        pause
-        ;;
-      0|q|Q) return ;;
-      *) printf '\n无效选项，请输入 0–2。\n' ;;
-    esac
-  done
+  if command -v ttytools_model_publish_menu >/dev/null 2>&1; then
+    ttytools_model_publish_menu
+  else
+    printf '\n模型管理模块文件缺失：%s\n' "$SCRIPT_DIR/lib/model-publish.sh"
+    pause
+  fi
 }
 
 main() {
