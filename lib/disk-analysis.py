@@ -243,6 +243,7 @@ def menu():
                 continue
             if choice == "9":
                 clean_trash()
+                input("\n按回车返回当前菜单...")
                 continue
             elevated = False
             if choice == "1":
@@ -266,6 +267,7 @@ def menu():
                 continue
             if not directory.is_dir():
                 print(f"目录不存在或不可访问：{directory}")
+                input("\n按回车返回当前菜单...")
                 continue
             if binary is None:
                 binary = ensure_ncdu()
@@ -273,6 +275,7 @@ def menu():
                 scan(binary, directory, elevated=elevated)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
             print(f"磁盘分析失败：{exc}")
+            input("\n按回车返回当前菜单...")
         except (EOFError, KeyboardInterrupt):
             print("\n已返回。")
             return 0
