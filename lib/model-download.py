@@ -252,8 +252,8 @@ def task_menu():
         print("\n========== 下载任务 ==========")
         for i, t in enumerate(records, 1):
             percent = min(100, 100 * t["done"] / max(1, t["total"]))
-0if t["done"] < t["total"]:
-0percent = min(99.9, percent)
+            if t["done"] < t["total"]:
+                percent = min(99.9, percent)
             speed = t.get("speed", 0)
             eta = (t["total"] - t["done"]) / speed if speed else None
             print(f"  {i:2d}. {t['repo']}/{t['quant']} [{task_state_label(t)}]")
