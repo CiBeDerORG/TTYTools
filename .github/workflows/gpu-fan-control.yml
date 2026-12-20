@@ -84,7 +84,9 @@ jobs:
           python3 -m py_compile lib/cache_cleanup.py tests/test-cache-cleanup.py
           python3 tests/test-cache-cleanup.py
       - name: Test Splash launcher regressions
-        run: python3 tests/test-splash-launcher.py
+        run: |
+          python3 tests/test-splash-launcher.py
+          python3 tests/test-splash-dependencies.py
       - name: Check explicit Splash model path option
         run: |
           bash start-splash.sh --help | grep -q -- "--model-dir PATH"
