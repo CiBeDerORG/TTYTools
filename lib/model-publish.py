@@ -21,6 +21,7 @@ from typing import Any
 
 import model_repository as common
 import splash_process
+import splash_dependencies as dependencies
 from model_download_hf import is_main_gguf
 
 CONFIG_DIR = common.CONFIG_DIR
@@ -32,7 +33,7 @@ DEFAULT_LOCAL_MODELS = common.DEFAULT_LOCAL_MODELS
 LOCAL_MODELS_CONFIG = common.LOCAL_MODELS_CONFIG
 PRUNE_DIRS = {
     ".git", ".cache", ".locks", "blobs", "refs", "datasets",
-    "__pycache__", "draft", "drafts", "mtp", "dflash", "hub",
+    "__pycache__", "draft", "drafts", ".drafts", "mtp", "dflash", "hub",
 }
 GGUF_QUANT = re.compile(
     r"-(UD-Q\d+(?:_[A-Z0-9]+)+|I?Q\d+(?:_[A-Z0-9]+)+|BF16|F16|FP16)$",
@@ -146,6 +147,7 @@ def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
         dirs[:] = sorted(
             name for name in dirs
             if name.casefold() not in PRUNE_DIRS
+            and not dependencies.is_draft_version(name)
             and not (current_path / name).is_symlink()
         )
 
@@ -155,6 +157,9 @@ def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
             and (current_path / name).is_file()
         )
         if "config.json" in files and safetensors:
+            if dependencies.looks_like_draft(current_path):
+                dirs[:] = []
+                continue
             target_path = str(current_path)
             if target_path not in seen:
                 model_name = _mlx_name(current_path)
@@ -215,14 +220,24 @@ def child_directories(repository: Path) -> list[Path]:
     entries = list(repository.iterdir())
     return sorted(
         (entry for entry in entries
-         if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")),
+         if entry.is_dir() and not entry.is_symlink() and not entry.name.startswith(".")
+         and not dependencies.is_draft_version(entry.name)),
         key=lambda path: path.name.casefold(),
     )
 
 
 def model_directories(repository: Path) -> list[Path]:
-    return [model for author in child_directories(repository)
-            for model in child_directories(author)]
+    models = []
+    for author in child_directories(repository):
+        for model in child_directories(author):
+            if dependencies.looks_like_draft(model):
+                continue
+            # A repo containing only pinned draft revisions is not a target repo.
+            if not child_directories(model) and any(
+                    p.is_dir() and dependencies.is_draft_version(p.name) for p in model.iterdir()):
+                continue
+            models.append(model)
+    return models
 
 
 def report_repository_access_error(repository: Path, error: OSError) -> None:
@@ -1017,7 +1032,16 @@ def check_model_folder(folder: Path) -> list[str]:
     issues: list[str] = []
     targets = scan_targets(folder)
     if not targets:
-        issues.append("未识别到 GGUF 或 MLX 模型")
+        # A worker started before the draft-aware update still calls this
+        # helper on its staging directory. Recognize a valid staged draft,
+        # while keeping published drafts out of the main target list.
+        if folder.parent.name == ".ttytools-downloads" and dependencies.looks_like_draft(folder):
+            try:
+                dependencies.checkpoint_files(folder)
+            except (OSError, ValueError) as exc:
+                issues.append(f"草稿文件不完整：{exc}")
+        else:
+            issues.append("未识别到 GGUF 或 MLX 模型")
     for current, dirs, files in os.walk(folder, followlinks=False):
         dirs[:] = [name for name in dirs if name.casefold() not in PRUNE_DIRS]
         for name in files:
@@ -1131,6 +1155,7 @@ def repository_menu() -> None:
         print("  3. 设置 / 更换外置模型仓库")
         print("  4. 设置 / 更换内置模型目录")
         print("  5. SMB 网络共享")
+        print("  6. 查看共享草稿模型仓库")
         print("  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1150,6 +1175,12 @@ def repository_menu() -> None:
             ask_local_models_dir()
         elif choice == "5":
             manage_smb_share()
+        elif choice == "6":
+            try:
+                dependencies.list_drafts()
+                input("\n按回车返回当前菜单...")
+            except (OSError, ValueError, RuntimeError) as exc:
+                print(f"草稿仓库检查失败：{exc}")
         else:
             print("无效选项。")
 

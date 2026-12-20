@@ -22,6 +22,7 @@ CLI_MODEL_DIR=""
 FOREGROUND=0
 IMAGE_MODE=""
 PROJECTOR_PATH=""
+CLI_DRAFT_MODEL=""
 BIND_HOST=0.0.0.0
 PUBLIC_HOST=49.235.163.195
 
@@ -43,6 +44,7 @@ usage() {
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
+  --draft-model DIR          手动指定兼容的本地 DFlash2 草稿目录
   --model-dir PATH           直接使用指定的本地 GGUF/MLX 模型路径，跳过模型选择
 
 首次使用请先交互运行一次，选择模型。之后可直接使用 -y。
@@ -72,6 +74,14 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       PROJECTOR_PATH="$2"
+      shift
+      ;;
+    --draft-model)
+      if [[ -z "${2:-}" || "$2" == --* ]]; then
+        echo '--draft-model 需要一个本地草稿目录。' >&2
+        exit 2
+      fi
+      CLI_DRAFT_MODEL="$2"
       shift
       ;;
     --model-dir)
@@ -374,6 +384,7 @@ import sys
 import urllib.parse
 import urllib.request
 from model_download_hf import is_main_gguf, collision_suffix
+from splash_dependencies import looks_like_draft
 
 # This Python program is supplied through a shell heredoc, so sys.stdin contains
 # the Python source rather than the user's terminal. Read interactive answers
@@ -478,12 +489,6 @@ def draft_for_model(model_dir, configured_draft):
     if drafts:
         return drafts.pop() if len(drafts) == 1 else ""
 
-    # This installed BF16 draft also pairs with Qwen4 GGUFs outside registered quantization folders.
-    identity = gguf_target_identity(model_dir)
-    if identity is not None and re.match(r"^qwen4-35b-a3b(?:-|$)", identity[1]):
-        draft = os.path.expanduser("~/AI/models/RadixArk/Qwen4-35B-A3B-Dflash2")
-        if all(os.path.isfile(os.path.join(draft, name)) for name in ("config.json", "model.safetensors")):
-            return draft
     return ""
 
 
@@ -561,7 +566,8 @@ def save(model, model_dir=""):
     files = app_files_for_model(model_dir)
     draft_dir = draft_for_model(model_dir, files.get("draft", ""))
     if draft_dir and not os.path.isdir(draft_dir):
-        raise ValueError(f"Splash.app 配置的草稿模型目录不存在：{draft_dir}")
+        print(f"Splash.app 草稿路径已失效：{draft_dir}，继续检查模型依赖。", file=sys.stderr)
+        draft_dir = ""
 
     image_enabled = image_mode != "off"
     if not auto and not image_mode:
@@ -690,7 +696,7 @@ def scan_local_models():
     # This collapses split GGUF shards and identical oMLX/Splash cache copies.
     candidates_by_key = {}
     prune = {".git", ".locks", "blobs", "refs", "datasets", "__pycache__", ".cache"}
-    excluded_parts = {"mtp", "dflash", "draft", "drafts"}
+    excluded_parts = {"mtp", "dflash", "draft", "drafts", ".drafts"}
     draft_keys = {key for files in app_model_files.values() if (key := path_key(files.get("draft")))}
 
     def ignored_path(path):
@@ -720,7 +726,7 @@ def scan_local_models():
             # MLX model directory. Explicitly skip draft/MTP directories above.
             if "config.json" in files and any(f.endswith(".safetensors") for f in files):
                 dirs[:] = []
-                if path_key(current) in draft_keys:
+                if path_key(current) in draft_keys or looks_like_draft(current):
                     continue
                 model_name = os.path.basename(os.path.normpath(current))
                 key = ("mlx", re.sub(r"[^a-z0-9]+", "", model_name.lower()))
@@ -1041,6 +1047,13 @@ PY
 
 MODEL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$MODEL_RESULT")"
 MODEL_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model_dir", ""))' "$MODEL_RESULT")"
+# Validate local dependencies before prompting for secrets or touching a running service.
+if [[ -n "$MODEL_DIR" ]]; then
+  python3 "$SCRIPT_DIR/lib/splash_dependencies.py" "$MODEL_RESULT" --draft-model "$CLI_DRAFT_MODEL"
+elif [[ -n "$CLI_DRAFT_MODEL" ]]; then
+  echo '--draft-model 仅支持本地模型，请指定 --model-dir。' >&2
+  exit 2
+fi
 DRAFT_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["draft_dir"])' "$MODEL_RESULT")"
 MMPROJ="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["mmproj"])' "$MODEL_RESULT")"
 IMAGE_ENABLED="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[1]))["image_enabled"]))' "$MODEL_RESULT")"
