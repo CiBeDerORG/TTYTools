@@ -177,8 +177,10 @@ def verify_directory(folder, files, hashes=True):
 
 
 def enqueue(repo, revision, quant, files, base, kind="model"):
-    if kind not in ("model", "visual", "both") or not files:
+    if kind not in ("model", "visual", "both", "draft") or not files:
         raise ValueError("下载内容无效")
+    if kind == "draft" and (not re.fullmatch(r"[0-9a-f]{40}", revision) or quant != "DRAFT-" + revision):
+        raise ValueError("草稿下载必须使用固定提交版本目录")
     identity = repository_identity()
     root = mounted_repository(identity)
     t = {"id": secrets.token_hex(12), "repo": hf.repo_id(repo), "revision": revision,
@@ -451,7 +453,13 @@ def run_task(task):
         guard()
         name = file["name"]
         staged_files[name] = verified_file_identity(stage / name, file)
-    if task.get("kind", "model") != "visual" and dest_identity is None and publish_module().check_model_folder(stage):
+    if task.get("kind") == "draft":
+        # New tasks contain the entire checkpoint even when resuming into an
+        # existing directory. Initial promotion checks the actual shard index.
+        if dest_identity is None:
+            from splash_dependencies import checkpoint_files
+            checkpoint_files(stage)
+    elif task.get("kind", "model") != "visual" and dest_identity is None and publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
     guard()
     update(task_id, state="importing", speed=0)
