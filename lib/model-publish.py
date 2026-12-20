@@ -227,8 +227,17 @@ def child_directories(repository: Path) -> list[Path]:
 
 
 def model_directories(repository: Path) -> list[Path]:
-    return [model for author in child_directories(repository)
-            for model in child_directories(author)]
+    models = []
+    for author in child_directories(repository):
+        for model in child_directories(author):
+            if dependencies.looks_like_draft(model):
+                continue
+            # A repo containing only pinned draft revisions is not a target repo.
+            if not child_directories(model) and any(
+                    p.is_dir() and dependencies.is_draft_version(p.name) for p in model.iterdir()):
+                continue
+            models.append(model)
+    return models
 
 
 def report_repository_access_error(repository: Path, error: OSError) -> None:
