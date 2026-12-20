@@ -136,12 +136,11 @@ def discovery_log(repo, revision, stats, issues):
         print("警告：无法写入检索日志：" + type(exc).__name__)
 
 
-def draft_only_download(repo, chosen, variants, targets, root):
-    """Download just the shared DFlash2 draft, never target or vision files."""
-    print("仅下载草稿模型（同一草稿仓库、同一提交共用一份权重）。")
+def select_draft_repositories(repo, chosen, variants, targets, root, require_all=False):
+    """Select deduplicated repositories; full downloads must not silently omit drafts."""
     raw = input("DFlash2 草稿仓库 作者/模型（回车自动识别已下载主模型，0 返回）：").strip()
     if raw == "0":
-        return
+        return []
     repositories = []
     if raw:
         repositories = [hf.repo_id(raw)]
@@ -175,13 +174,22 @@ def draft_only_download(repo, chosen, variants, targets, root):
                 unresolved.append(name)
         if unresolved:
             print("以下量化版本未获得明确的草稿仓库：" + "、".join(unresolved))
-            raw = input("手动指定草稿仓库（回车跳过，0 取消本次全部下载）：").strip()
-            if raw == "0":
-                return
+            prompt = ("手动指定草稿仓库（全部下载需要草稿，回车或 0 取消）："
+                      if require_all else "手动指定草稿仓库（回车跳过，0 取消本次全部下载）：")
+            raw = input(prompt).strip()
+            if raw == "0" or (require_all and not raw):
+                return []
             if raw:
                 draft = hf.repo_id(raw)
                 if draft not in repositories:
                     repositories.append(draft)
+    return repositories
+
+
+def draft_only_download(repo, chosen, variants, targets, root):
+    """Download just the shared DFlash2 draft, never target or vision files."""
+    print("仅下载草稿模型（同一草稿仓库、同一提交共用一份权重）。")
+    repositories = select_draft_repositories(repo, chosen, variants, targets, root)
     if not repositories or not ensure_aria2():
         return
     for draft in repositories:
@@ -257,31 +265,35 @@ def choose_model(search):
         chosen = list(dict.fromkeys(names[int(p) - 1] for p in indexes))
     mode = "visual" if visual_repo else "model"
     selected_visual = []
-    draft_repo = ""
+    draft_repos = []
     if not visual_repo:
-        has_visual = visual and all(name != "MLX" and not name.startswith("MLX-") for name in chosen)
-        modes = {"1": "model", "4": "both" if has_visual else "model"}
-        print("下载内容：1. 主模型")
-        if has_visual:
-            print("  2. 视觉文件  3. 主模型 + 视觉文件")
-            modes.update({"2": "visual", "3": "both"})
-        print("  4. 完整模型 + 草稿（可指定草稿仓库）")
-        print("  5. 仅草稿模型（DFlash2）")
-        default = "3" if has_visual else "1"
-        selection = input(f"请选择 [回车默认 {default}，0 返回]：").strip() or default
-        if selection == "0":
-            return
-        if selection == "5":
+        has_visual = bool(visual) and all(name != "MLX" and not name.startswith("MLX-") for name in chosen)
+        print("下载内容：\n  1. 主模型\n  2. 视觉文件\n  3. 草稿\n  4. 全部\n  0. 返回")
+        # Keep the previous default of downloading the full available model
+        # components when a standalone projector exists; never default to draft-only.
+        default = "4" if has_visual else "1"
+        while True:
+            selection = input(f"请选择 [回车默认 {default}，0 返回]：").strip() or default
+            if selection == "0":
+                return
+            if selection == "2" and not has_visual:
+                print("所选模型没有可独立下载的视觉文件，请重新选择。")
+                continue
+            if selection not in ("1", "2", "3", "4"):
+                print("无效下载内容，请重新选择。")
+                continue
+            break
+        if selection == "3":
             draft_only_download(repo, chosen, variants, targets, root)
             return
-        mode = modes.get(selection)
-        if mode is None:
-            raise ValueError("无效下载内容")
+        mode = {"1": "model", "2": "visual", "4": "both" if has_visual else "model"}[selection]
         if selection == "4":
-            print("未下载主模型时不能通过 Splash 可靠识别家族；可指定官方草稿仓库，或下载后自动检查补全。")
-            raw = input("DFlash2 草稿仓库 作者/模型（回车留待自动检查）：").strip()
-            if raw:
-                draft_repo = hf.repo_id(raw)
+            draft_repos = select_draft_repositories(repo, chosen, variants, targets, root, require_all=True)
+            if not draft_repos:
+                print("未指定草稿仓库，取消全部下载；如只需要主模型，请选择 1。")
+                return
+            if not has_visual:
+                print("所选模型没有独立视觉文件；全部下载包含主模型和草稿。")
     if mode != "model":
             for i, file in enumerate(visual, 1):
                 print(f"  {i}. {file['remote']} · {size(file['size'])}")
@@ -300,7 +312,8 @@ def choose_model(search):
     print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for files in selected.values() for f in files))}")
     reserved, free = queue.check_batch_space(root, identity, repo, {targets[name]: files for name, files in selected.items()}, revision=revision)
     print(f"待下载总容量约 {size(reserved)} · 外置盘可用 {size(free)}")
-    if input("创建后台下载任务？[y/N]：").strip().lower() != "y":
+    prompt = "创建主模型/视觉后台任务？（草稿容量及任务将另行确认）[y/N]：" if draft_repos else "创建后台下载任务？[y/N]："
+    if input(prompt).strip().lower() != "y":
         return
     if not ensure_aria2():
         return
@@ -319,7 +332,7 @@ def choose_model(search):
         if task_id:
             print(f"任务已就绪：{name} · {task_id}")
     queue.service_start()
-    if draft_repo:
+    for draft_repo in draft_repos:
         dependencies.enqueue_draft(draft_repo, confirm=True)
 
 
