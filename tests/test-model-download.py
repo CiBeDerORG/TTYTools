@@ -45,12 +45,79 @@ class ModelDownloadTest(unittest.TestCase):
                  patch.object(queue, "check_batch_space") as main_space, \
                  patch.object(queue, "enqueue") as main_enqueue, \
                  patch.object(queue, "service_start") as main_start, \
-                 patch("builtins.input", side_effect=["author/model", "a", "5", "author/dflash2"]):
+                 patch("builtins.input", side_effect=["author/model", "a", "3", "author/dflash2"]):
                 menu.choose_model(False)
                 draft.assert_called_once_with("author/dflash2", confirm=True)
                 main_space.assert_not_called()
                 main_enqueue.assert_not_called()
                 main_start.assert_not_called()
+
+    def test_four_download_choices_route_to_correct_components(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = [entry("model-Q4_K_M.gguf"), entry("mmproj-f16.gguf")]
+            cases = [
+                ("1", ["y"], "model", {"model-Q4_K_M.gguf"}, False),
+                ("2", ["y"], "visual", {"mmproj-f16.gguf"}, False),
+                ("4", ["author/dflash2", "y"], "both",
+                 {"model-Q4_K_M.gguf", "mmproj-f16.gguf"}, True),
+                ("", ["author/dflash2", "y"], "both",
+                 {"model-Q4_K_M.gguf", "mmproj-f16.gguf"}, True),
+            ]
+            for selection, answers, kind, names, with_draft in cases:
+                with self.subTest(selection=selection), \
+                     patch.object(queue, "settings", return_value={"endpoint": hf.OFFICIAL}), \
+                     patch.object(hf, "token", return_value=""), \
+                     patch.object(hf, "model_info", return_value=("a"*40, files)), \
+                     patch.object(queue, "repository_identity", return_value={"uuid": "test", "relative": "models"}), \
+                     patch.object(queue, "mounted_repository", return_value=root), \
+                     patch.object(queue, "tasks", return_value=[]), \
+                     patch.object(menu, "discovery_log"), \
+                     patch.object(menu, "ensure_aria2", return_value=True), \
+                     patch.object(menu.dependencies, "enqueue_draft") as draft, \
+                     patch.object(queue, "check_batch_space", return_value=(10, 100)), \
+                     patch.object(queue, "enqueue", return_value="task") as enqueue, \
+                     patch.object(queue, "service_start"), \
+                     patch("builtins.input", side_effect=["author/model", "1", selection, *answers]), \
+                     patch("builtins.print") as output:
+                    menu.choose_model(False)
+                    enqueue.assert_called_once()
+                    self.assertEqual(enqueue.call_args.kwargs["kind"], kind)
+                    self.assertEqual({f["name"] for f in enqueue.call_args.args[3]}, names)
+                    if with_draft:
+                        draft.assert_called_once_with("author/dflash2", confirm=True)
+                    else:
+                        draft.assert_not_called()
+                    output.assert_any_call("下载内容：\n  1. 主模型\n  2. 视觉文件\n  3. 草稿\n  4. 全部\n  0. 返回")
+
+    def test_full_download_without_draft_selection_cancels(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = [entry("model-Q4_K_M.gguf"), entry("mmproj-f16.gguf")]
+            with patch.object(queue, "settings", return_value={"endpoint": hf.OFFICIAL}), \
+                 patch.object(hf, "token", return_value=""), \
+                 patch.object(hf, "model_info", return_value=("a"*40, files)), \
+                 patch.object(queue, "repository_identity", return_value={"uuid": "test", "relative": "models"}), \
+                 patch.object(queue, "mounted_repository", return_value=root), \
+                 patch.object(queue, "tasks", return_value=[]), \
+                 patch.object(menu.common, "configured_path", return_value=None), \
+                 patch.object(menu, "discovery_log"), \
+                 patch.object(queue, "enqueue") as enqueue, \
+                 patch.object(queue, "service_start") as start, \
+                 patch.object(menu.dependencies, "enqueue_draft") as draft, \
+                 patch("builtins.input", side_effect=["author/model", "1", "4", "", ""]):
+                menu.choose_model(False)
+                enqueue.assert_not_called()
+                start.assert_not_called()
+                draft.assert_not_called()
 
     def test_draft_only_auto_deduplicates_required_repo_across_quantizations(self):
         spec = importlib.util.spec_from_file_location("model_download_menu",
