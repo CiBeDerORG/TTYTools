@@ -68,6 +68,8 @@ class DraftTests(unittest.TestCase):
             pub = common.repository_module()
             self.assertEqual(pub.scan_targets(root), [])
             self.assertEqual(pub.child_directories(path.parent), [])
+            self.assertEqual(pub.model_directories(root), [])
+            self.assertEqual(deps.available_drafts(root), [path])
             # Old workers dynamically import the new publishing module.
             stage = checkpoint(root / ".ttytools-downloads" / "task")
             self.assertFalse(pub.check_model_folder(stage))
