@@ -11,6 +11,7 @@ from pathlib import Path
 import model_download_hf as hf
 import model_download_queue as queue
 import model_repository as common
+import splash_dependencies as dependencies
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
           "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "模型文件校验中", "aria_verifying": "aria2 哈希校验中", "finalizing": "等待 aria2 完成确认 / 收尾", "importing": "模型入库中", "complete": "已完成",
@@ -204,11 +205,27 @@ def choose_model(search):
         chosen = list(dict.fromkeys(names[int(p) - 1] for p in indexes))
     mode = "visual" if visual_repo else "model"
     selected_visual = []
-    if visual and not visual_repo and all(name != "MLX" and not name.startswith("MLX-") for name in chosen):
-        print("下载内容：1. 主模型  2. 视觉文件  3. 主模型 + 视觉文件")
-        mode = {"1": "model", "2": "visual", "3": "both"}.get(input("请选择 [1/2/3，回车默认 3]：").strip() or "3")
+    draft_repo = ""
+    if not visual_repo:
+        has_visual = visual and all(name != "MLX" and not name.startswith("MLX-") for name in chosen)
+        modes = {"1": "model", "4": "both" if has_visual else "model"}
+        print("下载内容：1. 主模型")
+        if has_visual:
+            print("  2. 视觉文件  3. 主模型 + 视觉文件")
+            modes.update({"2": "visual", "3": "both"})
+        print("  4. 完整模型 + 草稿（可指定草稿仓库）")
+        default = "3" if has_visual else "1"
+        selection = input(f"请选择 [回车默认 {default}，0 返回]：").strip() or default
+        if selection == "0":
+            return
+        mode = modes.get(selection)
         if mode is None:
             raise ValueError("无效下载内容")
+        if selection == "4":
+            print("未下载主模型时不能通过 Splash 可靠识别家族；可指定官方草稿仓库，或下载后自动检查补全。")
+            raw = input("DFlash2 草稿仓库 作者/模型（回车留待自动检查）：").strip()
+            if raw:
+                draft_repo = hf.repo_id(raw)
     if mode != "model":
             for i, file in enumerate(visual, 1):
                 print(f"  {i}. {file['remote']} · {size(file['size'])}")
@@ -246,6 +263,28 @@ def choose_model(search):
         if task_id:
             print(f"任务已就绪：{name} · {task_id}")
     queue.service_start()
+    if draft_repo:
+        dependencies.enqueue_draft(draft_repo, confirm=True)
+
+
+def check_downloaded_dependencies():
+    pub = queue.publish_module()
+    targets = pub.scan_targets(pub.local_models_dir())
+    try:
+        targets += pub.scan_targets(pub.active_repository())
+    except (OSError, ValueError, RuntimeError) as exc:
+        print("外置仓库暂不可用：" + str(exc))
+    if not targets:
+        print("未找到已下载的主模型")
+        return
+    for i, target in enumerate(targets, 1):
+        print(f"  {i}. {target['label']} · {target['path']}")
+    target = select(targets, "选择要检查的主模型（0 返回）：")
+    if target:
+        print("正在检查主模型与草稿依赖；视觉文件将在发布时一并校验。")
+        result = dependencies.resolve(target["path"], text_only=True)
+        if result is not None:
+            print("主模型与草稿依赖检查通过。")
 
 
 def task_menu():
@@ -394,6 +433,8 @@ def main():
         print("  3. 下载任务管理")
         print("  4. 下载配置")
         print("  5. aria2 服务管理")
+        print("  6. 独立下载 DFlash2 草稿模型")
+        print("  7. 检查并补全已下载模型的草稿依赖")
         print("  0. 返回模型管理")
         try:
             choice = input("请选择：").strip()
@@ -407,6 +448,12 @@ def main():
                 config_menu()
             elif choice == "5":
                 service_menu()
+            elif choice == "6":
+                raw = input("输入 DFlash2 草稿仓库（回车返回）：").strip()
+                if raw and ensure_aria2():
+                    dependencies.enqueue_draft(hf.repo_id(raw))
+            elif choice == "7":
+                check_downloaded_dependencies()
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             print("操作失败：" + (str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__))
 
