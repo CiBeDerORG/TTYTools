@@ -636,7 +636,7 @@ def delete_task(task_id, timeout=35):
     cleanup_task(task_id)
 
 
-def check_batch_space(root, identity, repo, selected):
+def check_batch_space(root, identity, repo, selected, revision=None):
     """Reserve space for unfinished tasks and newly selected quantizations."""
     existing = tasks()
     reserved = 0
@@ -647,15 +647,20 @@ def check_batch_space(root, identity, repo, selected):
     for t in existing:
         if t["repository"] != identity or t["state"] == "complete":
             continue
-        if t["state"] == "cancelled":
-            # Only resume reserved bytes when the exact cancelled manifest is
-            # selected; a different manifest needs its own staging allocation.
-            selected_files = selected.get(t["quant"], [])
-            if t["repo"] != repo or {file_key(repo, t["quant"], f) for f in t["files"]} != {
-                    file_key(repo, t["quant"], f) for f in selected_files}:
-                continue
-        covered.update(file_key(t["repo"], t["quant"], f) for f in t["files"])
+        selected_files = selected.get(t["quant"], [])
+        exact_resume = (t["repo"] == repo and (revision is None or t.get("revision") == revision)
+                        and {file_key(repo, t["quant"], f) for f in t["files"]} ==
+                        {file_key(repo, t["quant"], f) for f in selected_files})
+        if t["state"] == "cancelled" and not exact_resume:
+            continue
         reserved += max(0, t["total"] - t.get("done", 0))
+        # An exact manifest resumes its own staging. Otherwise only a task
+        # already scheduled to run can contribute files to a later task.
+        # Paused/failed tasks with partial files cannot be assumed to finish.
+        scheduled = (t["state"] in ({"queued", "waiting_disk"} | ACTIVE)
+                     and t.get("desired", "run") == "run")
+        if exact_resume or scheduled:
+            covered.update(file_key(t["repo"], t["quant"], f) for f in t["files"])
     for quant, files in selected.items():
         dest = root / repo / quant
         reserved += sum(f["size"] for f in files

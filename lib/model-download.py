@@ -225,7 +225,7 @@ def choose_model(search):
     selected = {name: (variants[name] if mode != "visual" else []) +
                 (selected_visual if mode != "model" else []) for name in chosen}
     print(f"选中 {len(chosen)} 个量化版本，共 {size(sum(f['size'] for files in selected.values() for f in files))}")
-    reserved, free = queue.check_batch_space(root, identity, repo, {targets[name]: files for name, files in selected.items()})
+    reserved, free = queue.check_batch_space(root, identity, repo, {targets[name]: files for name, files in selected.items()}, revision=revision)
     print(f"待下载总容量约 {size(reserved)} · 外置盘可用 {size(free)}")
     if input("创建后台下载任务？[y/N]：").strip().lower() != "y":
         return

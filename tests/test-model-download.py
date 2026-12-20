@@ -152,6 +152,14 @@ class ModelDownloadTest(unittest.TestCase):
                 reserved, _ = queue.check_batch_space(root, identity, "author/model",
                                                       {"Q4_K_M": [weights, visual]})
                 self.assertEqual(reserved, weights["size"] - 3 + visual["size"])
+                task.update(state="paused", desired="pause", revision="a"*40)
+                # A different task cannot resume a paused task's partial data.
+                reserved, _ = queue.check_batch_space(root, identity, "author/model",
+                                                      {"Q4_K_M": [weights, visual]}, revision="a"*40)
+                self.assertEqual(reserved, weights["size"] - 3 + weights["size"] + visual["size"])
+                reserved, _ = queue.check_batch_space(root, identity, "author/model",
+                                                      {"Q4_K_M": [weights]}, revision="a"*40)
+                self.assertEqual(reserved, weights["size"] - 3)
 
     def test_progress_never_rounds_incomplete_transfer_to_100(self):
         spec = importlib.util.spec_from_file_location("model_download_menu", Path(__file__).resolve().parents[1] / "lib/model-download.py")
