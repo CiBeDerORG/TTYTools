@@ -136,6 +136,58 @@ def discovery_log(repo, revision, stats, issues):
         print("警告：无法写入检索日志：" + type(exc).__name__)
 
 
+def draft_only_download(repo, chosen, variants, targets, root):
+    """Download just the shared DFlash2 draft, never target or vision files."""
+    print("仅下载草稿模型（同一草稿仓库、同一提交共用一份权重）。")
+    raw = input("DFlash2 草稿仓库 作者/模型（回车自动识别已下载主模型，0 返回）：").strip()
+    if raw == "0":
+        return
+    repositories = []
+    if raw:
+        repositories = [hf.repo_id(raw)]
+    else:
+        local = common.configured_path(common.LOCAL_MODELS_CONFIG, common.DEFAULT_LOCAL_MODELS)
+        unresolved = []
+        for name in chosen:
+            # Use complete selected targets only, not repository/model naming guesses.
+            candidates = [base / repo / targets[name] for base in (local, root) if base is not None]
+            target = next((path for path in dict.fromkeys(candidates)
+                           if queue.verify_directory(path, variants[name], hashes=False)), None)
+            if target is None:
+                unresolved.append(name)
+                continue
+            try:
+                result = dependencies.preflight(target, text_only=True)
+            except (OSError, RuntimeError, ValueError) as exc:
+                print(f"{name}：无法自动识别草稿：{exc}")
+                unresolved.append(name)
+                continue
+            draft = dependencies.missing_repo(result)
+            if draft:
+                print(f"{name}：Splash 需要 {draft}")
+                if draft not in repositories:
+                    repositories.append(draft)
+            elif result.get("ok"):
+                print(f"{name}：Splash 已有可用草稿。如果还需下载到仓库，请指定草稿仓库。")
+                unresolved.append(name)
+            else:
+                print(f"{name}：Splash 校验未通过：{result.get('error', '未知错误')}")
+                unresolved.append(name)
+        if unresolved:
+            print("以下量化版本未获得明确的草稿仓库：" + "、".join(unresolved))
+            raw = input("手动指定草稿仓库（回车跳过，0 取消本次全部下载）：").strip()
+            if raw == "0":
+                return
+            if raw:
+                draft = hf.repo_id(raw)
+                if draft not in repositories:
+                    repositories.append(draft)
+    if not repositories or not ensure_aria2():
+        return
+    for draft in repositories:
+        dependencies.enqueue_draft(draft, confirm=True)
+
+
 def choose_model(search):
     config = queue.settings()
     base = config["endpoint"]
@@ -214,9 +266,13 @@ def choose_model(search):
             print("  2. 视觉文件  3. 主模型 + 视觉文件")
             modes.update({"2": "visual", "3": "both"})
         print("  4. 完整模型 + 草稿（可指定草稿仓库）")
+        print("  5. 仅草稿模型（DFlash2）")
         default = "3" if has_visual else "1"
         selection = input(f"请选择 [回车默认 {default}，0 返回]：").strip() or default
         if selection == "0":
+            return
+        if selection == "5":
+            draft_only_download(repo, chosen, variants, targets, root)
             return
         mode = modes.get(selection)
         if mode is None:

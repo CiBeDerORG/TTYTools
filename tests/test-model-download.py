@@ -24,6 +24,72 @@ def entry(name, data=b"weights"):
 
 
 class ModelDownloadTest(unittest.TestCase):
+    def test_selected_model_draft_only_bypasses_main_and_visual_tasks(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            files = [entry("model-Q4_K_M.gguf"), entry("model-Q8_0.gguf"),
+                     entry("mmproj-f16.gguf"), entry("another/mmproj-f16.gguf")]
+            with patch.object(queue, "settings", return_value={"endpoint": hf.OFFICIAL}), \
+                 patch.object(hf, "token", return_value=""), \
+                 patch.object(hf, "model_info", return_value=("a"*40, files)), \
+                 patch.object(queue, "repository_identity", return_value={"uuid": "test", "relative": "models"}), \
+                 patch.object(queue, "mounted_repository", return_value=root), \
+                 patch.object(queue, "tasks", return_value=[]), \
+                 patch.object(menu, "discovery_log"), \
+                 patch.object(menu, "ensure_aria2", return_value=True), \
+                 patch.object(menu.dependencies, "enqueue_draft") as draft, \
+                 patch.object(queue, "check_batch_space") as main_space, \
+                 patch.object(queue, "enqueue") as main_enqueue, \
+                 patch.object(queue, "service_start") as main_start, \
+                 patch("builtins.input", side_effect=["author/model", "a", "5", "author/dflash2"]):
+                menu.choose_model(False)
+                draft.assert_called_once_with("author/dflash2", confirm=True)
+                main_space.assert_not_called()
+                main_enqueue.assert_not_called()
+                main_start.assert_not_called()
+
+    def test_draft_only_auto_deduplicates_required_repo_across_quantizations(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            variants = {}
+            for name in ("Q4_K_M", "Q8_0"):
+                filename = f"model-{name}.gguf"
+                dest = root / "author/model" / name
+                dest.mkdir(parents=True)
+                (dest / filename).write_bytes(b"weights")
+                variants[name] = [hf.manifest_file(entry(filename), filename)]
+            missing = {"ok": False,
+                       "error": "cannot resolve author/required-draft: no draft was given"}
+            with patch.object(menu.common, "configured_path", return_value=None), \
+                 patch.object(menu.dependencies, "preflight", return_value=missing) as preflight, \
+                 patch.object(menu, "ensure_aria2", return_value=True), \
+                 patch.object(menu.dependencies, "enqueue_draft") as draft, \
+                 patch("builtins.input", return_value=""):
+                menu.draft_only_download("author/model", list(variants), variants,
+                                         {name: name for name in variants}, root)
+                self.assertEqual(preflight.call_count, 2)
+                draft.assert_called_once_with("author/required-draft", confirm=True)
+
+    def test_draft_only_cancel_does_not_start_queue(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with patch("builtins.input", return_value="0"), \
+             patch.object(menu, "ensure_aria2") as ensure, \
+             patch.object(menu.dependencies, "enqueue_draft") as draft:
+            menu.draft_only_download("author/model", ["Q4"], {}, {}, Path("/tmp"))
+            ensure.assert_not_called()
+            draft.assert_not_called()
+
     def test_group_shards_and_quantizations(self):
         files = [entry(f"UD-Q4_K_XL/model-0000{i}-of-00002.gguf") for i in (1, 2)]
         files += [entry("model-Q8_0.gguf"), entry("mmproj-f16.gguf")]
