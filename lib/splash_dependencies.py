@@ -36,6 +36,8 @@ def looks_like_draft(directory):
         return True
     if (directory / "mask_embedding.safetensors").is_file():
         return True
+    if (directory / "config.json").is_file() and re.search(r"(?:^|[-_])dflash2?(?:[-_]|$)", directory.name, re.I):
+        return True
     try:
         cfg = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -207,6 +209,12 @@ def remember_binding(target, draft):
 def configured_roots():
     local = common.configured_path(common.LOCAL_MODELS_CONFIG, common.DEFAULT_LOCAL_MODELS)
     external = common.configured_path(common.REPOSITORY_CONFIG)
+    if external is not None and sys.platform == "darwin":
+        try:
+            external = common.repository_module().active_repository()
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"外置仓库暂不可用：{exc}")
+            external = None
     return local, external
 
 
@@ -291,18 +299,32 @@ def enqueue_draft(repo, confirm=True):
     return True
 
 
+def available_drafts(root):
+    """Enumerate shared and legacy checkpoint directories, never guess compatibility."""
+    if root is None or not root.is_dir():
+        return []
+    candidates = list((root / ".drafts").glob("*/*/DRAFT-*"))
+    candidates += list(root.glob("*/*")) + list(root.glob("*/*/*"))
+    found = []
+    for path in sorted(set(candidates)):
+        if not path.is_dir() or not looks_like_draft(path):
+            continue
+        if not is_draft_version(path.name) and not (path / "config.json").is_file():
+            continue
+        found.append(path)
+    return found
+
+
 def list_drafts():
     local, external = configured_roots()
     for root, label in ((local, "内置"), (external, "外置")):
         if root is None:
             continue
-        paths = list((root / ".drafts").glob("*/*/DRAFT-*")) + list(root.glob("*/*/DRAFT-*"))
+        paths = available_drafts(root)
         print(f"\n{label}草稿仓库：{root}")
         if not paths:
             print("  暂无已管理草稿")
-        for path in sorted(set(paths)):
-            if not is_draft_version(path.name):
-                continue
+        for path in paths:
             try:
                 checkpoint_files(path)
                 status = "文件完整（兼容性在发布时校验）"
@@ -333,9 +355,8 @@ def resolve(target, draft="", mmproj="", text_only=False, explicit=False, ask=in
         print("Splash 模型校验失败：" + result.get("error", "未知错误"))
         return None
     print(f"缺少 DFlash2 草稿：{repo}")
-    local, external = configured_roots()
-
     def find():
+        local, external = configured_roots()
         for candidate, external_side in managed_candidates(repo, local, external):
             try:
                 path = copy_external_draft(candidate, local, repo) if external_side else candidate
@@ -355,7 +376,7 @@ def resolve(target, draft="", mmproj="", text_only=False, explicit=False, ask=in
         print(f'请在交互式终端运行，或执行 hf download {repo} 后重试。')
         return None
     while True:
-        print("  1. 下载并补全草稿（后台 aria2）\n  2. 手动指定已有草稿目录\n  0. 取消发布")
+        print("  1. 下载并补全草稿（后台 aria2）\n  2. 手动指定已有草稿目录\n  3. 从已有草稿仓库选择\n  0. 取消发布")
         choice = ask("请选择：").strip()
         if choice in ("0", ""):
             return None
@@ -363,14 +384,27 @@ def resolve(target, draft="", mmproj="", text_only=False, explicit=False, ask=in
             if enqueue_draft(repo):
                 return find()
             return None
-        if choice == "2":
-            raw = ask("草稿模型绝对路径（回车返回）：").strip()
-            if not raw:
-                continue
-            path = Path(raw).expanduser()
-            if not path.is_absolute():
-                print("请输入绝对路径")
-                continue
+        if choice in ("2", "3"):
+            if choice == "3":
+                local, external = configured_roots()
+                paths = list(dict.fromkeys(available_drafts(local) + available_drafts(external)))
+                if not paths:
+                    print("未发现已有草稿，请手动指定目录或下载。")
+                    continue
+                for i, path in enumerate(paths, 1):
+                    print(f"  {i}. {path}")
+                raw = ask("选择草稿编号（0 返回）：").strip()
+                if not raw.isdigit() or not 1 <= int(raw) <= len(paths):
+                    continue
+                path = paths[int(raw) - 1]
+            else:
+                raw = ask("草稿模型绝对路径（回车返回）：").strip()
+                if not raw:
+                    continue
+                path = Path(raw).expanduser()
+                if not path.is_absolute():
+                    print("请输入绝对路径")
+                    continue
             attempt = preflight(target, path, mmproj, text_only)
             if attempt["ok"]:
                 remember_binding(target, path)
