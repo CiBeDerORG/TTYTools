@@ -101,7 +101,7 @@ class DiskAnalysisTests(unittest.TestCase):
                 patch.object(disk.common, "repository_module"), \
                 patch.object(disk, "ensure_ncdu") as install, \
                 patch.object(disk, "clean_trash") as clean, \
-                patch("builtins.input", side_effect=["9", "0"]):
+                patch("builtins.input", side_effect=["9", "", "0"]):
             self.assertEqual(disk.menu(), 0)
             clean.assert_called_once()
             install.assert_not_called()

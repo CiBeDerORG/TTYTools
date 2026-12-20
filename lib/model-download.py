@@ -26,6 +26,11 @@ def task_state_label(task):
     return STATES.get(state, state)
 
 
+def task_percent(task):
+    percent = min(100.0, 100 * task["done"] / max(1, task["total"]))
+    return min(99.9, percent) if task["done"] < task["total"] else percent
+
+
 def size(n):
     for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
         if n < 1024 or unit == "TiB":
@@ -251,9 +256,7 @@ def task_menu():
             return
         print("\n========== 下载任务 ==========")
         for i, t in enumerate(records, 1):
-            percent = min(100, 100 * t["done"] / max(1, t["total"]))
-            if t["done"] < t["total"]:
-                percent = min(99.9, percent)
+            percent = task_percent(t)
             speed = t.get("speed", 0)
             eta = (t["total"] - t["done"]) / speed if speed else None
             print(f"  {i:2d}. {t['repo']}/{t['quant']} [{task_state_label(t)}]")
@@ -305,7 +308,7 @@ def live_progress():
             print("\033[2J\033[H", end="")
         print("实时下载进度（回车返回）")
         for t in queue.tasks():
-            percent = min(100, 100 * t["done"] / max(1, t["total"]))
+            percent = task_percent(t)
             print(f"{t['repo']}/{t['quant']} [{task_state_label(t)}] {percent:.1f}% · {size(t.get('speed', 0))}/s")
         if terminal_select.select([sys.stdin], [], [], 2)[0]:
             sys.stdin.readline()

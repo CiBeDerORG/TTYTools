@@ -57,6 +57,16 @@ def list_processes() -> dict[int, tuple[int, str, str]]:
     return found
 
 
+def has_port_instance(port: int) -> bool:
+    """Detect a starting/serving Splash process even before TCP listen."""
+    if not 1 <= port <= 65535:
+        raise ValueError("无效 Splash 端口")
+    flag = re.compile(rf"\s--port(?:=|\s+){port}(?:\s|$)")
+    record = re.compile(rf"/serve-{port}\.json(?:[\s\"']|$)")
+    return any(uid == os.getuid() and (flag.search(command) or record.search(command))
+               for uid, _, command in list_processes().values())
+
+
 def stop_splash() -> None:
     """Try graceful shutdown, then SIGKILL; fail closed if any remain."""
     def send(sig: int) -> None:

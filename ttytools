@@ -140,7 +140,7 @@ system_monitor() {
 }
 
 update_toolbox() {
-  local root branch
+  local root branch old_head new_head
   printf '\n正在更新 TTYTools……\n'
   printf '安装目录：%s\n' "$SCRIPT_DIR"
   if ! command -v git >/dev/null 2>&1; then
@@ -160,9 +160,15 @@ update_toolbox() {
     printf '更新失败：请先在安装目录切换到 main 分支。\n' >&2
     return 1
   fi
+  old_head="$(git -C "$SCRIPT_DIR" rev-parse HEAD)" || return 1
   if ! git -C "$SCRIPT_DIR" pull --ff-only origin main; then
     printf '更新失败：请检查上方 Git 输出。本地修改不会被强制覆盖。\n' >&2
     return 1
+  fi
+  new_head="$(git -C "$SCRIPT_DIR" rev-parse HEAD)" || return 1
+  if [ "$old_head" = "$new_head" ]; then
+    printf '\nTTYTools 已是最新版本，下载服务保持运行。\n'
+    return 0
   fi
   # Ask only our download worker to exit gracefully; launchd reloads it.
   # Splash and all other running services are deliberately left alone.

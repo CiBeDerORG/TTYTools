@@ -9,6 +9,7 @@ import re
 import secrets
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -273,6 +274,30 @@ def ensure_child_dirs(root, parts, device):
         os.close(fd)
 
 
+def regular_file_identity(path):
+    """Cheap identity check for the final locked commit, without re-reading weights."""
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode):
+        raise RuntimeError("不是普通文件：" + str(path))
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def verified_file_identity(path, entry):
+    before = regular_file_identity(path)
+    if not hf.verify_file(path, entry) or regular_file_identity(path) != before:
+        raise RuntimeError("文件校验失败或校验期间发生变化：" + str(path))
+    return before
+
+
+def directory_identity(path):
+    if not path.exists() and not path.is_symlink():
+        return None
+    info = path.lstat()
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError("不是普通目录：" + str(path))
+    return info.st_dev, info.st_ino
+
+
 def run_task(task):
     task_id = task["id"]
     root = mounted_repository(task["repository"])
@@ -400,18 +425,33 @@ def run_task(task):
     update(task_id, state="verifying", speed=0)
     log(task, "文件下载完成，正在校验")
     guard()
-    # A previous interrupted merge may have promoted some files already.
+    # Verify every participating file outside the global queue lock. A previous
+    # interrupted merge may have promoted some files already.
+    dest_identity = directory_identity(dest)
+    existing, staged_files = {}, {}
+    stage_files = []
     for file in task["files"]:
-        staged = stage / file["name"]
-        if staged.exists() and dest.is_dir() and hf.verify_file(dest / file["name"], file):
-            if not hf.verify_file(staged, file):
-                raise RuntimeError("暂存文件与已入库文件冲突：" + file["name"])
-            staged.unlink()
-    stage_files = [f for f in task["files"] if not (dest.is_dir() and hf.verify_file(dest / f["name"], f))]
-    if ({p.name for p in stage.iterdir()} != {f["name"] for f in stage_files}
-            or not verify_directory(stage, stage_files)):
-        raise RuntimeError("下载文件大小或哈希校验失败")
-    if task.get("kind", "model") != "visual" and not dest.exists() and publish_module().check_model_folder(stage):
+        if stopping() or get_task(task_id)["desired"] != "run":
+            return
+        guard()
+        name = hf.component(file["name"])
+        staged, published = stage / name, dest / name
+        if dest_identity is not None and (published.exists() or published.is_symlink()):
+            existing[name] = verified_file_identity(published, file)
+            if staged.exists() or staged.is_symlink():
+                verified_file_identity(staged, file)
+                staged.unlink()
+        else:
+            stage_files.append(file)
+    if {p.name for p in stage.iterdir()} != {f["name"] for f in stage_files}:
+        raise RuntimeError("下载文件清单不一致")
+    for file in stage_files:
+        if stopping() or get_task(task_id)["desired"] != "run":
+            return
+        guard()
+        name = file["name"]
+        staged_files[name] = verified_file_identity(stage / name, file)
+    if task.get("kind", "model") != "visual" and dest_identity is None and publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
     guard()
     update(task_id, state="importing", speed=0)
@@ -419,25 +459,29 @@ def run_task(task):
         latest = get_task(task_id)
         if latest["desired"] != "run" or stopping():
             return
-        if dest.resolve() != dest:
-            raise RuntimeError("正式目录路径异常，拒绝覆盖")
+        if dest.resolve() != dest or directory_identity(dest) != dest_identity:
+            raise RuntimeError("正式目录发生变化，拒绝覆盖；请重试")
         ensure_child_dirs(root, dest.parent.relative_to(root).parts, device)
         guard()
-        if not dest.exists():
+        # Never hash large files under the global lock. Check identities and
+        # exact directory membership again before the short commit operation.
+        if {p.name for p in stage.iterdir()} != set(staged_files):
+            raise RuntimeError("暂存文件清单发生变化")
+        for name, identity in existing.items():
+            if regular_file_identity(dest / name) != identity:
+                raise RuntimeError("已入库文件发生变化：" + name)
+        for name, identity in staged_files.items():
+            if regular_file_identity(stage / name) != identity or (dest / name).exists() or (dest / name).is_symlink():
+                raise RuntimeError("暂存文件或目标发生变化：" + name)
+        if dest_identity is None:
             # A new directory is promoted atomically on the same volume.
             os.rename(stage, dest)
         else:
             # Add only missing files; hard links fail if another file appeared.
             # Existing files are never truncated or replaced.
-            for file in stage_files:
-                src, dst = stage / file["name"], dest / file["name"]
-                if not hf.verify_file(src, file):
-                    raise RuntimeError("暂存文件校验失败：" + file["name"])
-                if dst.exists() or dst.is_symlink():
-                    if not hf.verify_file(dst, file):
-                        raise RuntimeError("目标文件出现冲突：" + file["name"])
-                else:
-                    os.link(src, dst, follow_symlinks=False)
+            for name in staged_files:
+                src, dst = stage / name, dest / name
+                os.link(src, dst, follow_symlinks=False)
                 src.unlink()
             stage.rmdir()
         latest.update(state="complete", done=task["total"], speed=0, updated=time.time())
@@ -596,19 +640,27 @@ def check_batch_space(root, identity, repo, selected):
     """Reserve space for unfinished tasks and newly selected quantizations."""
     existing = tasks()
     reserved = 0
-    keys = set()
+    covered = set()
+    def file_key(repo_name, quant, file):
+        return (repo_name, quant, file["remote"], file["name"], file["size"],
+                file.get("sha256", ""), file.get("git_blob", ""))
     for t in existing:
-        if t["repository"] != identity or t["state"] == "complete" or (t["state"] == "cancelled" and (t["repo"] != repo or t["quant"] not in selected)):
+        if t["repository"] != identity or t["state"] == "complete":
             continue
-        keys.add((t["repo"], t["quant"]))
+        if t["state"] == "cancelled":
+            # Only resume reserved bytes when the exact cancelled manifest is
+            # selected; a different manifest needs its own staging allocation.
+            selected_files = selected.get(t["quant"], [])
+            if t["repo"] != repo or {file_key(repo, t["quant"], f) for f in t["files"]} != {
+                    file_key(repo, t["quant"], f) for f in selected_files}:
+                continue
+        covered.update(file_key(t["repo"], t["quant"], f) for f in t["files"])
         reserved += max(0, t["total"] - t.get("done", 0))
     for quant, files in selected.items():
-        if (repo, quant) in keys:
-            continue
-        if verify_directory(root / repo / quant, files, hashes=False):
-            continue
         dest = root / repo / quant
-        reserved += sum(f["size"] for f in files if not hf.verify_file(dest / f["name"], f, hashes=False))
+        reserved += sum(f["size"] for f in files
+                        if file_key(repo, quant, f) not in covered
+                        and not hf.verify_file(dest / f["name"], f, hashes=False))
     free = shutil.disk_usage(root).free
     if reserved > free:
         raise ValueError(f"外置盘空间不足：待下载约 {common.format_size(reserved)}，可用 {common.format_size(free)}")

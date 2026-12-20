@@ -12,6 +12,7 @@ CONFIG_FILE="$CONFIG_DIR/settings.sh"
 KEYCHAIN_SERVICE="com.chatgpt.splash-launcher"
 KEYCHAIN_ACCOUNT="${USER:-$(id -un)}"
 DISABLED_SENTINEL="__SPLASH_AUTH_DISABLED__"
+DEFAULT_GPU_MEMORY=23
 AUTO=0
 USE_APP_KEY=0
 ACTION=start
@@ -343,14 +344,14 @@ show_keychain_save_warning() {
 if [[ -n "$CLI_GPU_MEMORY" ]]; then
   MEMORY_GB="$CLI_GPU_MEMORY"
 elif [[ "$AUTO" -eq 1 ]]; then
-  MEMORY_GB=23
+  MEMORY_GB="$DEFAULT_GPU_MEMORY"
 else
   echo
   echo "GPU 内存上限（同时设置 macOS 系统级和 Splash 级别）"
   echo "可选：17G / 18G / 19G / 20G / 21G / 22G / 23G / 24G"
   while true; do
-    read -r -p "请选择 [17-24，直接回车默认 23G]：" memory_input
-    memory_input="${memory_input:-21}"
+    read -r -p "请选择 [17-24，直接回车默认 ${DEFAULT_GPU_MEMORY}G]：" memory_input
+    memory_input="${memory_input:-$DEFAULT_GPU_MEMORY}"
     if [[ "$memory_input" =~ ^(17|18|19|20|21|22|23|24)$ ]]; then
       MEMORY_GB="$memory_input"
       break
@@ -364,7 +365,7 @@ if [[ "$MEMORY_GB" -eq 24 ]]; then
 fi
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
-python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
+PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
 import json
 import os
 import plistlib
@@ -372,6 +373,7 @@ import re
 import sys
 import urllib.parse
 import urllib.request
+from model_download_hf import is_main_gguf, collision_suffix
 
 # This Python program is supplied through a shell heredoc, so sys.stdin contains
 # the Python source rather than the user's terminal. Read interactive answers
@@ -431,13 +433,6 @@ def gguf_identity(filename):
     model_name = stem[:match.start()] if match else stem
     model_name = re.sub(r"-GGUF$", "", model_name, flags=re.I)
     return model_name or stem or "GGUF 模型", match.group(1).upper() if match else None
-
-
-def is_main_gguf(filename):
-    filename = filename.lower()
-    return filename.endswith(".gguf") and not any(
-        token in filename for token in ("mmproj", "dflash", "draft", "mtp")
-    )
 
 
 def gguf_target_identity(model_path):
@@ -648,6 +643,11 @@ def local_id(path):
     variant_slug = re.sub(r"[^A-Za-z0-9._-]+", "-", variant or "").strip("-._").lower()
     # Reserve room for the quantization suffix so long model names cannot truncate it.
     suffix = "-" + variant_slug if variant_slug else ""
+    # Keep distinct remote variants distinguishable even with identical file names.
+    collision = collision_suffix(os.path.basename(os.path.normpath(target_dir)))
+    if collision:
+        suffix += "-" + collision
+    suffix = suffix[-70:]
     base_limit = max(1, 80 - len(suffix))
     slug = base_slug[:base_limit].rstrip("-._") + suffix
     return "local/" + slug[:80]
@@ -749,11 +749,14 @@ def scan_local_models():
 
             for (model_key, variant_key), group_files in groups.items():
                 model_name, variant = gguf_identity(sorted(group_files)[0])
-                identity = ("gguf", model_key, variant_key)
+                collision = collision_suffix(os.path.basename(current))
+                identity = ("gguf", model_key, variant_key, collision)
                 # Splash accepts a directory holding one GGUF target (including all
                 # its shards). If unrelated targets share a folder, pass one shard.
                 target_path = current if len(groups) == 1 and not is_file else os.path.join(current, sorted(group_files)[0])
                 variant_text = f" · {variant}" if variant else ""
+                if collision:
+                    variant_text += f" · {collision}"
                 is_split = any(re.search(r"-\d{5}-of-\d{5}\.gguf$", f, re.I) for f in group_files)
                 file_text = f"GGUF {len(group_files)} 分片" if is_split else "GGUF"
                 candidate = {
@@ -1153,6 +1156,22 @@ else
   fi
 fi
 
+# Never inherit disabled authentication from a previous loopback-only run.
+if [[ "$BIND_HOST" != 127.0.0.1 && -z "$API_KEY" ]]; then
+  if [[ ! -t 0 ]]; then
+    echo "网络监听需要 API Key；请在交互终端输入密钥，或使用 --local。" >&2
+    exit 1
+  fi
+  echo "上次关闭了本机认证。本次网络监听必须输入 API Key。" >&2
+  read -r -s -p "Splash API Key：" API_KEY
+  echo
+  if [[ -z "$API_KEY" ]]; then
+    echo "API Key 不能为空；已取消启动。" >&2
+    exit 1
+  fi
+  MANUAL_KEY=1
+fi
+
 # 4) Port selection.
 if [[ -n "$CLI_PORT" || "$AUTO" -eq 1 ]]; then
   PORT="${CLI_PORT:-8000}"
@@ -1166,8 +1185,20 @@ else
   done
 fi
 
-if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-  echo "检测到端口 $PORT 已被占用，先关闭当前用户运行的 Splash 实例……"
+# A Splash instance can own its serve record/lock while weights are still loading,
+# before its TCP listener exists. Check process identity in addition to the port.
+PORT_HAS_SPLASH=$(PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
+import sys
+import splash_process
+
+print(int(splash_process.has_port_instance(int(sys.argv[1]))))
+PY
+)
+SERVE_LOCK="$HOME/Library/Application Support/Splash/runtime/serve-$PORT.lock"
+if [[ "$PORT_HAS_SPLASH" == 1 ]] ||
+   /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 ||
+   { [[ -f "$SERVE_LOCK" ]] && /usr/sbin/lsof -nP "$SERVE_LOCK" >/dev/null 2>&1; }; then
+  echo "检测到端口 $PORT 或对应 Splash 运行记录正在使用，先关闭当前用户运行的 Splash 实例……"
   if PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
 import splash_process
 
@@ -1181,8 +1212,9 @@ PY
     exit 1
   fi
 
-  if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1; then
-    echo "Splash 已尝试关闭，但端口 $PORT 仍被占用；不会结束非 Splash 程序，取消本次启动：" >&2
+  if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 ||
+     { [[ -f "$SERVE_LOCK" ]] && /usr/sbin/lsof -nP "$SERVE_LOCK" >/dev/null 2>&1; }; then
+    echo "Splash 已尝试关闭，但端口 $PORT 或启动锁仍被占用；不会结束非 Splash 程序，取消本次启动：" >&2
     /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
     exit 1
   fi

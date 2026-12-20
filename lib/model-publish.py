@@ -21,6 +21,7 @@ from typing import Any
 
 import model_repository as common
 import splash_process
+from model_download_hf import is_main_gguf
 
 CONFIG_DIR = common.CONFIG_DIR
 REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
@@ -93,14 +94,6 @@ def ask_local_models_dir() -> None:
 
 def normalize_name(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "", value.casefold())
-
-
-def is_main_gguf(filename: str) -> bool:
-    # Use the same auxiliary-file detection as the downloader, notably NoMTP
-    # and quantized MTP-v2 full models must pass the repository integrity check.
-    from model_download_hf import gguf_role
-    return filename.casefold().endswith(".gguf") and gguf_role(filename) == "primary"
-
 
 
 def gguf_identity(filename: str) -> tuple[str, str | None]:
@@ -552,6 +545,16 @@ def visual_only_quantization(folder: Path) -> bool:
                                and p.stat().st_size > 0 and not p.is_symlink() for p in files)
 
 
+def visual_subset_matches(source: Path, destination: Path) -> bool:
+    try:
+        if not visual_only_quantization(source) or not valid_quantization(destination):
+            return False
+        expected, actual = file_manifest(source), file_manifest(destination)
+        return all(actual.get(name) == size for name, size in expected.items())
+    except (OSError, ValueError):
+        return False
+
+
 def is_loaded(source: Path, destination: Path) -> bool:
     try:
         return (valid_quantization(source) and valid_quantization(destination)
@@ -673,6 +676,7 @@ def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bo
     parent.mkdir(parents=True, exist_ok=True)
     # Stable hidden directory and per-model lock allow resuming interrupted copies.
     staging = parent / (".incoming-" + destination.name)
+    backup = parent / (".backup-" + destination.name)
     lock_path = parent / (".sync-" + hashlib.sha256(destination.name.encode()).hexdigest()[:24] + ".lock")
     try:
         with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a") as lock:
@@ -681,8 +685,19 @@ def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bo
             except BlockingIOError:
                 print("该量化模型正在装载，请稍后再试。")
                 return None
+            # Recover the original directory after a crash between the two renames.
+            if backup.is_symlink() or backup.resolve() != backup:
+                raise ValueError("备份目录路径异常")
+            if backup.exists():
+                if not backup.is_dir():
+                    raise ValueError("备份路径不是目录")
+                if not destination.exists():
+                    os.rename(backup, destination)
+                    print("已恢复此前中断的内置模型备份。")
+                elif overwrite:
+                    raise RuntimeError("发现上次覆盖遗留的备份，请核查后移除：" + str(backup))
             if destination.exists():
-                if is_loaded(source, destination):
+                if not overwrite and is_loaded(source, destination):
                     return destination
                 if not overwrite or process_uses_path(destination):
                     print("内置模型正在使用或未确认覆盖：" + str(destination))
@@ -737,12 +752,14 @@ def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bo
             if overwrite and destination.exists():
                 if process_uses_path(destination):
                     raise RuntimeError("模型正在使用，停止 Splash 后再覆盖")
-                backup = parent / (".backup-" + destination.name + "-" + os.urandom(6).hex())
-                os.rename(destination, backup)
                 try:
+                    os.rename(destination, backup)
                     os.rename(staging, destination)
-                except Exception:
-                    os.rename(backup, destination)
+                except BaseException:
+                    # KeyboardInterrupt also needs rollback. A process crash is
+                    # recovered from the deterministic backup on the next copy.
+                    if backup.is_dir() and not destination.exists():
+                        os.rename(backup, destination)
                     raise
                 shutil.rmtree(backup)
             else:
@@ -851,7 +868,12 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
         local_ok = internal is not None and valid_quantization(internal)
         external_ok = external is not None and valid_quantization(external)
         if local_ok:
-            state = "已装载" if external_ok else ("待补视觉文件" if external is not None and visual_only_quantization(external) else "仅内置")
+            if external_ok:
+                state = "已装载" if is_loaded(external, internal) else "待补全或覆盖"
+            elif external is not None and visual_only_quantization(external):
+                state = "已装载" if visual_subset_matches(external, internal) else "待补视觉文件"
+            else:
+                state = "仅内置"
         elif internal is not None:
             state = "内置异常"
         elif external_ok:
@@ -861,7 +883,7 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
         else:
             state = "文件异常"
         result.append((relative, internal, external, state))
-    rank = {"已装载": 0, "仅内置": 0, "待补视觉文件": 0, "未装载": 1, "内置异常": 2,
+    rank = {"已装载": 0, "仅内置": 0, "待补视觉文件": 0, "待补全或覆盖": 0, "未装载": 1, "内置异常": 2,
             "仅视觉文件（需主模型）": 3, "文件异常": 3}
     return sorted(result, key=lambda row: (rank[row[3]], str(row[0]).casefold()))
 
@@ -888,7 +910,7 @@ def publish_model(launcher: Path) -> None:
         relative, internal, external, state = selected
         external_full = external is not None and valid_quantization(external)
         external_visual = external is not None and visual_only_quantization(external)
-        if internal is not None and external is not None and repository is not None and (external_full or external_visual) and (external_visual or not is_loaded(external, internal)):
+        if internal is not None and external is not None and repository is not None and (external_full or external_visual) and ((external_full and not is_loaded(external, internal)) or (external_visual and not visual_subset_matches(external, internal))):
             expected, actual = file_manifest(external), file_manifest(internal)
             missing = sorted(set(expected) - set(actual))
             differing = sorted(name for name in expected.keys() & actual.keys() if expected[name] != actual[name])
