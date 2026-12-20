@@ -169,6 +169,70 @@ class ModelPublishTests(unittest.TestCase):
         self.assertFalse(proc.is_splash_process("/bin/cat", "cat /Applications/Splash.app/Contents/Info.plist"))
         self.assertFalse(proc.is_splash_process("/usr/bin/python3", "python3 unrelated.py --model splash"))
 
+    def test_splash_detects_pre_listener_port_instance(self):
+        import os
+        proc = model_publish.splash_process
+        with patch.object(proc, "list_processes", return_value={
+                12345: (os.getuid(), "/usr/bin/python3", "python3 /Splash/install/launcher.py serve --port 8000"),
+                12346: (os.getuid(), "/usr/bin/python3", "python3 -m server.server --serve-record /x/serve-8001.json"),
+                12347: (os.getuid() + 1, "/usr/bin/splash", "splash serve --port 8002")}):
+            self.assertTrue(proc.has_port_instance(8000))
+            self.assertTrue(proc.has_port_instance(8001))
+            self.assertFalse(proc.has_port_instance(8002))
+            self.assertFalse(proc.has_port_instance(80))
+
+    def test_already_repaired_visual_model_launches_without_repeat_prompt(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            local, repo = base / "local", base / "repo"
+            relative = Path("author/model/Q4_K_M")
+            dest, source = local / relative, repo / relative
+            dest.mkdir(parents=True)
+            source.mkdir(parents=True)
+            (dest / "model-Q4_K_M.gguf").write_bytes(b"weights")
+            (source / "mmproj-f16.gguf").write_bytes(b"visual")
+            self.assertEqual(model_publish.available_quantizations(local, repo)[0][3], "待补视觉文件")
+            (dest / "mmproj-f16.gguf").write_bytes(b"visual")
+            self.assertEqual(model_publish.available_quantizations(local, repo)[0][3], "已装载")
+            with patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "active_repository", return_value=repo), \
+                    patch("builtins.input", side_effect=["1"]), \
+                    patch.object(model_publish, "launch_model") as launch:
+                model_publish.publish_model(base / "start-splash.sh")
+                launch.assert_called_once()
+
+    def test_overwrite_rolls_back_on_interrupt_and_recovers_crash_backup(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            local, repo = base / "local", base / "repo"
+            relative = Path("author/model/Q4_K_M")
+            dest, source = local / relative, repo / relative
+            dest.mkdir(parents=True)
+            source.mkdir(parents=True)
+            name = "model-Q4_K_M.gguf"
+            (dest / name).write_bytes(b"old")
+            (source / name).write_bytes(b"new weights")
+            backup = dest.parent / (".backup-" + dest.name)
+            actual_rename = os.rename
+            def interrupted(src, dst):
+                if Path(src).name.startswith(".incoming-"):
+                    raise KeyboardInterrupt
+                actual_rename(src, dst)
+            with patch.object(model_publish.shutil, "which", return_value=None), \
+                    patch.object(model_publish, "process_uses_path", return_value=False), \
+                    patch.object(model_publish.os, "rename", side_effect=interrupted):
+                self.assertIsNone(model_publish.copy_quantization(source, repo, local, overwrite=True))
+            self.assertEqual((dest / name).read_bytes(), b"old")
+            self.assertFalse(backup.exists())
+            # Simulate an interruption that could not run the rollback handler.
+            actual_rename(dest, backup)
+            with patch.object(model_publish.shutil, "which", return_value=None), \
+                    patch.object(model_publish, "process_uses_path", return_value=False):
+                self.assertEqual(model_publish.copy_quantization(source, repo, local, overwrite=True), dest)
+            self.assertEqual((dest / name).read_bytes(), b"new weights")
+            self.assertFalse(backup.exists())
+
     def test_repository_default_path_is_the_external_model_disk_location(self):
         self.assertEqual(
             model_publish.DEFAULT_REPOSITORY_PATH,

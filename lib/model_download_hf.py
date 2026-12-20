@@ -187,6 +187,16 @@ def gguf_role(path):
     return "primary"
 
 
+def is_main_gguf(filename):
+    return filename.casefold().endswith(".gguf") and gguf_role(filename) == "primary"
+
+
+def collision_suffix(name):
+    """Stable suffix assigned to colliding variants by discovery/legacy mapping."""
+    match = re.search(r"--([0-9a-f]{12})(-*)$", name, re.I)
+    return (match.group(1).lower() + match.group(2)) if match else ""
+
+
 def variant_name(repo, stem):
     p = PurePosixPath(stem)
     # Explicit quantization directories are more reliable than generic shard names.
@@ -281,11 +291,28 @@ def groups(repo, siblings):
 
 def projectors(siblings):
     """List independently selectable GGUF projectors, including repositories with no primary model."""
-    files = [manifest_file(f, PurePosixPath(f["rfilename"]).name) for f in siblings
-             if "mmproj" in PurePosixPath(f.get("rfilename", "")).name.lower()
-             and f.get("rfilename", "").lower().endswith(".gguf")]
-    if len({f["name"].casefold() for f in files}) != len(files):
-        raise ValueError("视觉文件名冲突，无法安全下载到同一目录")
+    entries = sorted((f for f in siblings
+                      if "mmproj" in PurePosixPath(f.get("rfilename", "")).name.lower()
+                      and f.get("rfilename", "").lower().endswith(".gguf")),
+                     key=lambda f: f["rfilename"])
+    counts = {}
+    for item in entries:
+        key = PurePosixPath(item["rfilename"]).name.casefold()
+        counts[key] = counts.get(key, 0) + 1
+    reserved = {name for name, count in counts.items() if count == 1}
+    used, files = set(), []
+    for item in entries:
+        path = PurePosixPath(item["rfilename"])
+        name = path.name
+        if counts[name.casefold()] > 1:
+            digest = hashlib.sha256(str(path).encode()).hexdigest()[:12]
+            stem = f"{path.stem}--{digest}"
+            name = stem + path.suffix
+            while name.casefold() in reserved or name.casefold() in used:
+                stem += "-"
+                name = stem + path.suffix
+        used.add(name.casefold())
+        files.append(manifest_file(item, name))
     return files
 
 

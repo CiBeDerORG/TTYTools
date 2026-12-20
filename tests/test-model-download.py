@@ -99,6 +99,75 @@ class ModelDownloadTest(unittest.TestCase):
                 self.assertEqual((dest / "model-Q4_K_M.gguf").read_bytes(), b"model")
                 self.assertEqual((dest / "mmproj-f16.gguf").read_bytes(), b"visual")
 
+    def test_same_name_projectors_discovered_independently(self):
+        entries = [entry("a/mmproj-f16.gguf"), entry("b/mmproj-f16.gguf", b"other"),
+                   entry("mmproj-bf16.gguf")]
+        files = hf.projectors(entries)
+        self.assertEqual(len(files), 3)
+        self.assertEqual(len({f["name"].casefold() for f in files}), 3)
+        self.assertEqual(files, hf.projectors(list(reversed(entries))))
+        self.assertIn("mmproj-bf16.gguf", {f["name"] for f in files})
+
+    def test_import_hashes_never_hold_global_queue_lock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            identity = {"uuid": "test", "relative": "models"}
+            dest = root / "author/model/Q4_K_M"
+            dest.mkdir(parents=True)
+            (dest / "mmproj-f16.gguf").write_bytes(b"visual")
+            files = [hf.manifest_file(entry("model-Q4_K_M.gguf"), "model-Q4_K_M.gguf")]
+            verify = hf.verify_file
+            count = []
+            def checked(path, file, hashes=True):
+                if hashes:
+                    # The task/menu lock must be available during every hash,
+                    # including the final merge into an existing directory.
+                    with queue.lock("queue", blocking=False):
+                        count.append(path)
+                return verify(path, file, hashes)
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "repository_identity", return_value=identity), \
+                    patch.object(queue, "mounted_repository", return_value=root), \
+                    patch.object(queue.shutil, "which", return_value="/usr/bin/true"):
+                task_id = queue.enqueue("author/model", "a"*40, "Q4_K_M", files, hf.OFFICIAL)
+                stage = queue.staging(root, queue.get_task(task_id))
+                stage.mkdir(parents=True)
+                (stage / files[0]["name"]).write_bytes(b"weights")
+                with patch.object(hf, "verify_file", side_effect=checked):
+                    queue.run_task(queue.get_task(task_id))
+                self.assertTrue(count)
+                self.assertEqual(queue.get_task(task_id)["state"], "complete")
+                self.assertEqual((dest / files[0]["name"]).read_bytes(), b"weights")
+                self.assertEqual((dest / "mmproj-f16.gguf").read_bytes(), b"visual")
+
+    def test_capacity_reserves_new_visual_file_on_existing_model_task(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            identity = {"uuid": "test", "relative": "models"}
+            weights = hf.manifest_file(entry("model.gguf", b"weights"), "model.gguf")
+            visual = hf.manifest_file(entry("mmproj-f16.gguf", b"vision"), "mmproj-f16.gguf")
+            task = {"repository": identity, "repo": "author/model", "quant": "Q4_K_M",
+                    "state": "downloading", "total": weights["size"], "done": 3, "files": [weights]}
+            with patch.object(queue, "tasks", return_value=[task]):
+                reserved, _ = queue.check_batch_space(root, identity, "author/model",
+                                                      {"Q4_K_M": [weights, visual]})
+                self.assertEqual(reserved, weights["size"] - 3 + visual["size"])
+                task.update(state="paused", desired="pause", revision="a"*40)
+                # A different task cannot resume a paused task's partial data.
+                reserved, _ = queue.check_batch_space(root, identity, "author/model",
+                                                      {"Q4_K_M": [weights, visual]}, revision="a"*40)
+                self.assertEqual(reserved, weights["size"] - 3 + weights["size"] + visual["size"])
+                reserved, _ = queue.check_batch_space(root, identity, "author/model",
+                                                      {"Q4_K_M": [weights]}, revision="a"*40)
+                self.assertEqual(reserved, weights["size"] - 3)
+
+    def test_progress_never_rounds_incomplete_transfer_to_100(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu", Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        self.assertEqual(f"{menu.task_percent({'done': 99999, 'total': 100000}):.1f}", "99.9")
+        self.assertEqual(menu.task_percent({"done": 100000, "total": 100000}), 100.0)
+
     def test_missing_shards_not_offered(self):
         self.assertEqual(hf.groups("author/model", [entry("model-Q4_K_M-00001-of-00002.gguf")]), {})
 

@@ -54,6 +54,9 @@ jobs:
           bash -c 'source ./ttytools; update_toolbox'
           test "$(cat "$tmp/installation with spaces/update-marker")" = updated
           test ! -e "$tmp/home/update-marker"
+          export RELOAD_MARKER="$tmp/reload-called"
+          bash -c 'source ./ttytools; uname() { echo Darwin; }; python3() { touch "$RELOAD_MARKER"; }; update_toolbox'
+          test ! -e "$RELOAD_MARKER"
           git -C "$tmp/installation with spaces" checkout -b other
           if bash -c 'source ./ttytools; update_toolbox'; then
             echo "Self-update unexpectedly accepted a non-main branch" >&2
@@ -80,6 +83,8 @@ jobs:
         run: |
           python3 -m py_compile lib/cache_cleanup.py tests/test-cache-cleanup.py
           python3 tests/test-cache-cleanup.py
+      - name: Test Splash launcher regressions
+        run: python3 tests/test-splash-launcher.py
       - name: Check explicit Splash model path option
         run: |
           bash start-splash.sh --help | grep -q -- "--model-dir PATH"
