@@ -693,9 +693,14 @@ def launchctl(*args):
                           text=True, timeout=15, check=False)
 
 
+def agent_domains():
+    # LaunchAgents belong to the graphical login domain when it exists,
+    # including when TTYTools is invoked through SSH after waking the Mac.
+    return ("gui/" + str(os.getuid()), domain())
+
+
 def registered_target():
-    # A graphical login may already have loaded the same job in gui/<uid>.
-    for name in (domain(), "gui/" + str(os.getuid())):
+    for name in agent_domains():
         target_name = name + "/" + AGENT
         if launchctl("print", target_name).returncode == 0:
             return target_name
@@ -733,8 +738,8 @@ def service_status():
     return "已注册，Worker 未运行" if registered else "未启动"
 
 
-def service_log(message):
-    line = time.strftime("%Y-%m-%d %H:%M:%S") + " INFO [MODEL_DOWNLOAD_SERVICE] " + message
+def service_log(message, level="INFO"):
+    line = time.strftime("%Y-%m-%d %H:%M:%S") + f" {level} [MODEL_DOWNLOAD_SERVICE] " + message
     print(line, flush=True)
     with LOG.open("a", encoding="utf-8") as f:
         f.write(line + "\n")
@@ -780,18 +785,38 @@ def start_detached():
     return proc
 
 
-def service_start():
+def service_start(*, prefer_launchagent=False):
+    """Start automatically, or explicitly hand off an active SSH worker to launchd."""
     prepare()
     if not shutil.which("aria2c"):
         raise RuntimeError("未安装 aria2，请先安装")
     LOG.parent.mkdir(parents=True, exist_ok=True)
     with lock("service"):
+        stop_flag = ROOT / "worker.stop"
+        registered = registered_target()
         if worker_running():
-            if (ROOT / "worker.stop").exists():
+            if stop_flag.exists():
                 raise RuntimeError("下载服务正在保存断点并停止，请稍后重试")
-            print("下载服务已经运行，无需重复启动。")
-            return
-        (ROOT / "worker.stop").unlink(missing_ok=True)
+            if registered or not prefer_launchagent:
+                print("下载服务已经运行（LaunchAgent）。" if registered
+                      else "下载服务已经运行（SSH 后台）；可在服务菜单中切换到 LaunchAgent。")
+                return
+
+            # Do not interrupt a healthy SSH worker before a user or GUI
+            # launchd domain is reachable. A sleeping Mac may not be ready yet.
+            if not any(launchctl("print", name).returncode == 0 for name in agent_domains()):
+                service_log("当前没有可用的 LaunchAgent 用户会话，保持 SSH 后台运行；唤醒或登录后可重试。", level="WARN")
+                return
+
+            # Explicit handoff only. Do not interrupt downloads just because
+            # a task was added/resumed or the GUI becomes available.
+            service_log("正在切换到 LaunchAgent，等待当前 SSH Worker 保存任务和断点。")
+            stop_flag.touch(mode=0o600, exist_ok=True)
+            if not wait_worker(False, timeout=30):
+                raise RuntimeError("Worker 仍在保存断点，未启动第二个 Worker；停止完成后请重新选择 LaunchAgent 启动 / 切换")
+            service_log("SSH Worker 已退出，任务与断点保留。")
+
+        stop_flag.unlink(missing_ok=True)
         registered = registered_target()
         if registered:
             if wait_worker(True):
@@ -802,31 +827,61 @@ def service_start():
             result = launchctl("bootout", registered)
             if result.returncode and registered_target():
                 raise RuntimeError("旧下载服务无法卸载：" + (result.stderr.strip() or str(result.returncode)))
-        plist = install_agent()
-        for name in (domain(), "gui/" + str(os.getuid())):
+            if not wait_worker(False, timeout=30):
+                raise RuntimeError("旧下载 Worker 尚未退出，拒绝重复启动")
+
+        try:
+            plist = install_agent()
+        except OSError as exc:
+            # A failed plist write must not strand an interrupted queue, but
+            # never restore SSH mode if launchd might own a worker already.
+            if registered_target() or worker_running():
+                raise RuntimeError("LaunchAgent 配置写入失败，下载服务仍注册或运行，拒绝重复启动") from exc
+            agent_path().unlink(missing_ok=True)
+            service_log(f"LaunchAgent 配置写入失败，恢复 SSH 后台模式：{exc}", level="WARN")
+            start_detached()
+            return
+        failures = []
+        for name in agent_domains():
             if name.startswith("gui/") and launchctl("print", name).returncode:
                 continue
             target_name = name + "/" + AGENT
-            result = launchctl("enable", target_name)
-            if result.returncode == 0:
-                result = launchctl("bootstrap", name, str(plist))
-            if result.returncode:
-                service_log(f"launchctl {name} 启动失败（{result.returncode}）："
-                            + (result.stderr.strip() or result.stdout.strip() or "无详细错误"))
+            try:
+                result = launchctl("enable", target_name)
+                if result.returncode == 0:
+                    result = launchctl("bootstrap", name, str(plist))
+                if result.returncode:
+                    detail = result.stderr.strip() or result.stdout.strip() or "无详细错误"
+                    failures.append(f"launchctl {name} 启动失败（{result.returncode}）：{detail}")
+                accepted = result.returncode == 0
+            except (OSError, subprocess.SubprocessError) as exc:
+                # A timed-out bootstrap may still have registered the service.
+                # Check launchd again before attempting any other worker.
+                failures.append(f"launchctl {name} 请求失败：{type(exc).__name__}: {exc}")
+                accepted = False
             registered = registered_target()
-            if result.returncode == 0 or registered:
+            if accepted or registered:
                 if wait_worker(True):
-                    print("下载服务已启动（LaunchAgent）。")
+                    registered = registered_target()
+                    if not registered:
+                        raise RuntimeError("Worker 已运行，但无法确认 LaunchAgent 注册状态，拒绝重复启动")
+                    service_log(f"下载服务已启动（LaunchAgent；{registered.rsplit('/', 1)[0]}）。")
                     return
+                failures.append(f"launchctl {name} 未能启动 Worker")
                 if registered:
                     unloaded = launchctl("bootout", registered)
                     if unloaded.returncode and registered_target():
                         raise RuntimeError("下载服务已注册但未运行，无法安全切换后台模式：" +
                                            (unloaded.stderr.strip() or str(unloaded.returncode)))
-        if registered_target():
-            raise RuntimeError("下载服务仍注册在 launchd，拒绝重复启动")
+                    if not wait_worker(False, timeout=30):
+                        raise RuntimeError("旧下载 Worker 尚未退出，拒绝重复启动")
+        if registered_target() or worker_running():
+            raise RuntimeError("下载服务仍处于注册或运行状态，拒绝重复启动")
+        # A leftover RunAtLoad/KeepAlive plist could race the detached worker
+        # at the next GUI login. Recreate it on the next explicit attempt.
         plist.unlink(missing_ok=True)
-        service_log("LaunchAgent 不可用，切换到当前用户 SSH 后台模式。")
+        detail = "；".join(failures) or "没有可用服务域"
+        service_log("LaunchAgent 不可用，恢复当前用户 SSH 后台模式：" + detail, level="WARN")
         start_detached()
 
 

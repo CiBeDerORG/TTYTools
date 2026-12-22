@@ -647,6 +647,215 @@ mmproj-Qwen4-35B-A3B-F16.gguf""".splitlines()
                     queue.service_start()
                 detached.assert_called_once()
 
+    def test_gui_domain_is_preferred_without_spurious_user_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            gui, user = queue.agent_domains()
+            target = gui + "/" + queue.AGENT
+            registered = set()
+            def ctl(*args):
+                if args[0] == "print":
+                    ok = args[1] == gui or args[1] in registered
+                    return subprocess.CompletedProcess(args, 0 if ok else 1, "", "")
+                if args == ("enable", target):
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "bootstrap" and args[1] == gui:
+                    registered.add(target)
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                raise AssertionError("unexpected launchctl command: " + str(args))
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=root / "agent.plist"), \
+                    patch.object(queue, "launchctl", side_effect=ctl) as launchctl, \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "wait_worker", return_value=True), \
+                    patch.object(queue, "start_detached") as detached:
+                queue.service_start()
+                detached.assert_not_called()
+                self.assertIn(gui, queue.LOG.read_text())
+                self.assertNotIn("启动失败", queue.LOG.read_text())
+                self.assertFalse(any(call.args[:2] == ("bootstrap", user)
+                                     for call in launchctl.call_args_list))
+
+    def test_gui_failure_tries_user_without_fallback_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            gui, user = queue.agent_domains()
+            registered = set()
+            attempts = []
+            def ctl(*args):
+                if args[0] == "print":
+                    return subprocess.CompletedProcess(args, 0 if args[1] == gui or args[1] in registered else 1, "", "")
+                if args[0] == "enable":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "bootstrap":
+                    attempts.append(args[1])
+                    if args[1] == gui:
+                        return subprocess.CompletedProcess(args, 5, "", "GUI bootstrap failed")
+                    registered.add(user + "/" + queue.AGENT)
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                raise AssertionError(str(args))
+            with patch.object(queue, "ROOT", root / "state"), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=root / "agent.plist"), \
+                    patch.object(queue, "launchctl", side_effect=ctl), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "wait_worker", return_value=True), \
+                    patch.object(queue, "start_detached") as detached:
+                queue.service_start()
+                self.assertEqual(attempts, [gui, user])
+                detached.assert_not_called()
+                self.assertIn(user, queue.LOG.read_text())
+                self.assertNotIn("WARN", queue.LOG.read_text())
+
+    def test_explicit_ssh_to_launchagent_handoff_waits_for_worker_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            stop_flag = state / "worker.stop"
+            gui, _ = queue.agent_domains()
+            target = gui + "/" + queue.AGENT
+            registered = set()
+            running = True
+            events = []
+            def ctl(*args):
+                if args[0] == "print":
+                    return subprocess.CompletedProcess(args, 0 if args[1] == gui or args[1] in registered else 1, "", "")
+                if args[0] == "enable":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "bootstrap":
+                    self.assertFalse(running)
+                    self.assertFalse(stop_flag.exists())
+                    self.assertEqual(args[1], gui)
+                    registered.add(target)
+                    events.append("bootstrap")
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                raise AssertionError(str(args))
+            def wait(running_expected, timeout=10, process=None):
+                nonlocal running
+                if not running_expected:
+                    self.assertTrue(stop_flag.exists())
+                    self.assertEqual(timeout, 30)
+                    events.append("saved")
+                    running = False
+                else:
+                    self.assertIn(target, registered)
+                    running = True
+                return True
+            with patch.object(queue, "ROOT", state), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=root / "agent.plist"), \
+                    patch.object(queue, "launchctl", side_effect=ctl), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "worker_running", side_effect=lambda: running), \
+                    patch.object(queue, "wait_worker", side_effect=wait), \
+                    patch.object(queue, "start_detached") as detached:
+                queue.prepare()
+                manifest = state / "tasks" / "example.json"
+                manifest.write_bytes(b"existing task manifest")
+                control = root / "example.gguf.aria2"
+                control.write_bytes(b"existing resume data")
+                queue.service_start()
+                self.assertEqual(events, [])
+                self.assertFalse(stop_flag.exists())
+                queue.service_start(prefer_launchagent=True)
+                self.assertEqual(events, ["saved", "bootstrap"])
+                self.assertEqual(queue.service_status(), "运行中（LaunchAgent）")
+                self.assertEqual(manifest.read_bytes(), b"existing task manifest")
+                self.assertEqual(control.read_bytes(), b"existing resume data")
+                queue.service_start(prefer_launchagent=True)
+                self.assertEqual(events, ["saved", "bootstrap"])
+                detached.assert_not_called()
+
+    def test_failed_explicit_handoff_restores_ssh_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            running = True
+            gui, _ = queue.agent_domains()
+            def ctl(*args):
+                if args == ("print", gui):
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "enable":
+                    return subprocess.CompletedProcess(args, 0, "", "")
+                if args[0] == "bootstrap":
+                    return subprocess.CompletedProcess(args, 5, "", "Bootstrap failed: 5")
+                return subprocess.CompletedProcess(args, 1, "", "not found")
+            def wait(running_expected, timeout=10, process=None):
+                nonlocal running
+                self.assertFalse(running_expected)
+                self.assertTrue((state / "worker.stop").exists())
+                running = False
+                return True
+            def detached_start():
+                nonlocal running
+                self.assertFalse(running)
+                self.assertFalse((state / "worker.stop").exists())
+                running = True
+            with patch.object(queue, "ROOT", state), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "agent_path", return_value=root / "agent.plist"), \
+                    patch.object(queue, "launchctl", side_effect=ctl), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "worker_running", side_effect=lambda: running), \
+                    patch.object(queue, "wait_worker", side_effect=wait), \
+                    patch.object(queue, "start_detached", side_effect=detached_start) as detached:
+                queue.service_start(prefer_launchagent=True)
+                detached.assert_called_once()
+                self.assertEqual(queue.service_status(), "运行中（SSH 后台）")
+                self.assertIn("WARN", queue.LOG.read_text())
+                self.assertIn("Bootstrap failed: 5", queue.LOG.read_text())
+
+    def test_handoff_keeps_ssh_worker_when_no_domain_is_available(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            with patch.object(queue, "ROOT", state), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "launchctl", return_value=subprocess.CompletedProcess([], 1, "", "")), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "worker_running", return_value=True), \
+                    patch.object(queue, "wait_worker") as wait, \
+                    patch.object(queue, "install_agent") as install, \
+                    patch.object(queue, "start_detached") as detached:
+                queue.service_start(prefer_launchagent=True)
+                self.assertFalse((state / "worker.stop").exists())
+                wait.assert_not_called()
+                install.assert_not_called()
+                detached.assert_not_called()
+                self.assertIn("保持 SSH 后台运行", queue.LOG.read_text())
+
+    def test_handoff_timeout_does_not_launch_competing_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            with patch.object(queue, "ROOT", state), \
+                    patch.object(queue, "LOG", root / "aria2.log"), \
+                    patch.object(queue, "registered_target", return_value=None), \
+                    patch.object(queue, "launchctl", return_value=subprocess.CompletedProcess([], 0, "", "")), \
+                    patch.object(queue.shutil, "which", return_value="/opt/homebrew/bin/aria2c"), \
+                    patch.object(queue, "worker_running", return_value=True), \
+                    patch.object(queue, "wait_worker", return_value=False), \
+                    patch.object(queue, "install_agent") as install, \
+                    patch.object(queue, "start_detached") as detached:
+                with self.assertRaisesRegex(RuntimeError, "未启动第二个 Worker"):
+                    queue.service_start(prefer_launchagent=True)
+                self.assertTrue((state / "worker.stop").exists())
+                install.assert_not_called()
+                detached.assert_not_called()
+
+    def test_service_menu_explicit_launchagent_option(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with patch.object(queue, "service_status", return_value="运行中（SSH 后台）"), \
+                patch.object(menu, "ensure_aria2", return_value=True), \
+                patch.object(queue, "service_start") as start, \
+                patch("builtins.input", side_effect=["4", "", "0"]):
+            menu.service_menu()
+            start.assert_called_once_with(prefer_launchagent=True)
+
     def test_existing_plist_is_rebuilt_when_unloaded(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

@@ -475,7 +475,7 @@ def service_menu():
     while True:
         print("\n========== aria2 服务管理 ==========")
         print("服务：" + queue.service_status())
-        print("  1. 安装 / 启动服务\n  2. 停止服务（保留任务）\n  3. 查看日志\n  0. 返回")
+        print("  1. 安装 / 启动服务（自动）\n  2. 停止服务（保留任务）\n  3. 查看日志\n  4. 使用 LaunchAgent 启动 / 切换（保留断点）\n  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
             return
@@ -486,6 +486,12 @@ def service_menu():
             input("\n按回车返回当前菜单...")
         elif choice == "3":
             show_logs()
+        elif choice == "4" and ensure_aria2():
+            try:
+                queue.service_start(prefer_launchagent=True)
+            except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
+                print("LaunchAgent 启动 / 切换失败：" + str(exc))
+            input("\n按回车返回当前菜单...")
 
 
 def main():
