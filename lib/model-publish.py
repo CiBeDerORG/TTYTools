@@ -845,6 +845,39 @@ def complete_quantization(source: Path, repository: Path, local: Path) -> Path |
     return destination
 
 
+def saved_expert_file_cache() -> str:
+    """Read the launcher's saved cache setting without executing shell config."""
+    config = Path.home() / ".config/splash-launcher/settings.sh"
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return "off"
+    for line in reversed(lines):
+        if line.startswith("LAST_EXPERT_FILE_CACHE="):
+            value = line.partition("=")[2].strip()
+            return value if value in ("on", "off") else "off"
+    return "off"
+
+
+def select_expert_file_cache() -> str | None:
+    last = saved_expert_file_cache()
+    print("\n专家文件缓存（Splash 1.9.1+，加速重复读取 MoE 专家权重）：")
+    print("  1. 开启 (on)")
+    print("  2. 关闭 (off)")
+    print("  0. 返回")
+    while True:
+        choice = input(f"请选择 [1/2/0，回车沿用 {last}]：").strip().lower()
+        if not choice:
+            return last
+        if choice in ("1", "on", "y", "yes"):
+            return "on"
+        if choice in ("2", "off", "n", "no"):
+            return "off"
+        if choice == "0":
+            return None
+        print("无效选项，请重新选择。")
+
+
 def launch_model(target: dict[str, Any], launcher: Path) -> None:
     if not launcher.is_file():
         print(f"找不到 Splash 启动脚本：{launcher}")
@@ -858,7 +891,13 @@ def launch_model(target: dict[str, Any], launcher: Path) -> None:
     if choice not in ("1", "2"):
         print("无效选项。")
         return
-    command = ["bash", str(launcher), "--model-dir", target["path"]]
+    expert_file_cache = select_expert_file_cache()
+    if expert_file_cache is None:
+        return
+    # The launcher validates the option and persists it in its existing settings.
+    # Pass it explicitly in both modes so publishing never prompts for it twice.
+    command = ["bash", str(launcher), "--model-dir", target["path"],
+               "--expert-file-cache", expert_file_cache]
     if choice == "2":
         command.append("-y")
     print("\n执行：" + " ".join(command))
