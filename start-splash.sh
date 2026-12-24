@@ -18,6 +18,7 @@ USE_APP_KEY=0
 ACTION=start
 CLI_PORT=""
 CLI_GPU_MEMORY=""
+CLI_EXPERT_FILE_CACHE=""
 CLI_MODEL_DIR=""
 FOREGROUND=0
 IMAGE_MODE=""
@@ -30,7 +31,7 @@ usage() {
   cat <<'HELP'
 用法：
   ./start-splash.sh          交互式选择配置
-  ./start-splash.sh -y       跳过交互，使用默认参数和上次模型/API Key
+  ./start-splash.sh -y       跳过交互，使用默认参数和上次模型/API Key/专家文件缓存
   ./start-splash.sh y        同上
   ./start-splash.sh --yes    同上
   ./start-splash.sh --local       只监听本机回环地址
@@ -41,6 +42,7 @@ usage() {
   ./start-splash.sh --stop        请求 Splash 正常关闭并等待退出
   --background                   后台运行（默认）
   --gpu-memory GB                设置 GPU 内存上限，支持 17–24，默认 23
+  --expert-file-cache on|off     专家文件缓存开关（未指定时沿用上次，首次默认 off）
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
   --text-only                仅启用文字输入
   --mmproj FILE              指定本地 GGUF 视觉投影文件
@@ -105,6 +107,13 @@ while [[ $# -gt 0 ]]; do
         exit 2
       fi
       ACTION=logs
+      ;;
+    --expert-file-cache)
+      case "${2:-}" in
+        on|off) CLI_EXPERT_FILE_CACHE="$2" ;;
+        *) echo '--expert-file-cache 需要 on 或 off。' >&2; exit 2 ;;
+      esac
+      shift
       ;;
     --gpu-memory)
       case "${2:-}" in
@@ -266,6 +275,7 @@ chmod 700 "$CONFIG_DIR"
 
 LAST_MODEL=""
 LAST_MODEL_DIR=""
+LAST_EXPERT_FILE_CACHE=off
 if [[ -f "$CONFIG_FILE" ]]; then
   # This file is created by this script and contains only shell-escaped model paths/IDs.
   # shellcheck disable=SC1090
@@ -273,6 +283,10 @@ if [[ -f "$CONFIG_FILE" ]]; then
 fi
 LAST_MODEL="${LAST_MODEL:-}"
 LAST_MODEL_DIR="${LAST_MODEL_DIR:-}"
+case "${LAST_EXPERT_FILE_CACHE:-off}" in
+  on|off) LAST_EXPERT_FILE_CACHE="${LAST_EXPERT_FILE_CACHE:-off}" ;;
+  *) echo "警告：上次专家文件缓存配置无效，恢复默认 off。" >&2; LAST_EXPERT_FILE_CACHE=off ;;
+esac
 
 TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/splash-launcher.XXXXXX")"
 cleanup() { rm -rf "$TMP_DIR"; }
@@ -286,6 +300,7 @@ save_model_config() {
   {
     printf 'LAST_MODEL=%q\n' "$MODEL"
     printf 'LAST_MODEL_DIR=%q\n' "$MODEL_DIR"
+    printf 'LAST_EXPERT_FILE_CACHE=%q\n' "$EXPERT_FILE_CACHE"
   } > "$tmp_file"
   chmod 600 "$tmp_file"
   mv "$tmp_file" "$CONFIG_FILE"
@@ -373,6 +388,35 @@ GPU_LIMIT_MB=$((MEMORY_GB * 1024))
 if [[ "$MEMORY_GB" -eq 24 ]]; then
   echo "提示：24G 是 GPU 内存上限而非预分配；请留意 macOS 内存压力和其他应用可用内存。"
 fi
+
+# Expert file cache: explicit CLI > interactive choice > last saved value.
+EXPERT_FILE_CACHE="$LAST_EXPERT_FILE_CACHE"
+if [[ -n "$CLI_EXPERT_FILE_CACHE" ]]; then
+  EXPERT_FILE_CACHE="$CLI_EXPERT_FILE_CACHE"
+elif [[ "$AUTO" -eq 0 ]]; then
+  echo
+  echo "专家文件缓存（Splash 1.9.1+，加速重复读取 MoE 专家权重）"
+  while true; do
+    read -r -p "启用专家文件缓存？[on/off，回车沿用 $LAST_EXPERT_FILE_CACHE]：" cache_input
+    case "$cache_input" in
+      "") break ;;
+      on|y|Y|yes|YES) EXPERT_FILE_CACHE=on; break ;;
+      off|n|N|no|NO) EXPERT_FILE_CACHE=off; break ;;
+      *) echo "请输入 on 或 off（也可用 y/n）。" ;;
+    esac
+  done
+fi
+
+# Validate support before replacing a running instance. Older Splash versions
+# can still start with their original behavior when the cache is disabled.
+CACHE_FLAG_SUPPORTED=0
+if splash_help=$(splash serve --help 2>&1) && [[ "$splash_help" == *--expert-file-cache* ]]; then
+  CACHE_FLAG_SUPPORTED=1
+elif [[ "$EXPERT_FILE_CACHE" == on ]]; then
+  echo "错误：当前 Splash CLI 未确认支持 --expert-file-cache，请升级至 1.9.1 或更高版本，或选择 off。" >&2
+  exit 2
+fi
+unset splash_help
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
 PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
@@ -1255,6 +1299,9 @@ save_model_config
 
 # Splash uses binary G units too. This caps Splash's Metal allocation budget.
 ARGS=(serve --model "$MODEL" --port "$PORT" --host "$BIND_HOST" --max-memory "${MEMORY_GB}G")
+if [[ "$CACHE_FLAG_SUPPORTED" == 1 ]]; then
+  ARGS+=(--expert-file-cache "$EXPERT_FILE_CACHE")
+fi
 if [[ "$BIND_HOST" != 127.0.0.1 ]]; then
   ARGS+=(--allowed-host "$PUBLIC_HOST" --allowed-origin '*')
 fi
@@ -1294,6 +1341,11 @@ else
 fi
 echo "macOS GPU 上限：${MEMORY_GB} GiB (${GPU_LIMIT_MB} MiB)"
 echo "Splash Metal 上限：${MEMORY_GB}G"
+if [[ "$CACHE_FLAG_SUPPORTED" == 1 ]]; then
+  echo "专家文件缓存：$EXPERT_FILE_CACHE"
+else
+  echo "专家文件缓存：off（当前 CLI 未确认支持该参数，沿用原有行为）"
+fi
 echo "监听：$BIND_HOST:$PORT"
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
   echo "API Key：已启用（Splash.app 钥匙串）"
