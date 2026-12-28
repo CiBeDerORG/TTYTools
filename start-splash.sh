@@ -31,7 +31,7 @@ usage() {
   cat <<'HELP'
 用法：
   ./start-splash.sh          交互式选择配置
-  ./start-splash.sh -y       跳过交互，使用默认参数和上次模型/API Key/专家文件缓存
+  ./start-splash.sh -y       使用上次模型、API Key、专家文件缓存和推理设置
   ./start-splash.sh y        同上
   ./start-splash.sh --yes    同上
   ./start-splash.sh --local       只监听本机回环地址
@@ -44,13 +44,13 @@ usage() {
   --gpu-memory GB                设置 GPU 内存上限，支持 17–24，默认 23
   --expert-file-cache on|off     专家文件缓存开关（未指定时沿用上次，首次默认 off）
   --port PORT                    指定启动、查询、关闭或查看日志的端口，默认 8000
-  --text-only                仅启用文字输入
+  --language-only            仅启用文字输入（也可用 --text-only）
   --mmproj FILE              指定本地 GGUF 视觉投影文件
   --draft-model DIR          手动指定兼容的本地 DFlash2 草稿目录
   --model-dir PATH           直接使用指定的本地 GGUF/MLX 模型路径，跳过模型选择
 
 首次使用请先交互运行一次，选择模型。之后可直接使用 -y。
-图片识别默认开启，交互时直接回车或使用 -y 都采用这个默认值。
+图片识别、KV 缓存格式、默认思考强度和最大并发数会保存，回车或 -y 沿用上次选择。
 默认监听所有 IPv4 网卡，允许公网映射 IP 49.235.163.195，并要求 API Key。
 HELP
 }
@@ -277,7 +277,7 @@ LAST_MODEL=""
 LAST_MODEL_DIR=""
 LAST_EXPERT_FILE_CACHE=off
 if [[ -f "$CONFIG_FILE" ]]; then
-  # This file is created by this script and contains only shell-escaped model paths/IDs.
+  # This file contains shell-escaped model paths/IDs and launch preferences.
   # shellcheck disable=SC1090
   source "$CONFIG_FILE"
 fi
@@ -301,6 +301,10 @@ save_model_config() {
     printf 'LAST_MODEL=%q\n' "$MODEL"
     printf 'LAST_MODEL_DIR=%q\n' "$MODEL_DIR"
     printf 'LAST_EXPERT_FILE_CACHE=%q\n' "$EXPERT_FILE_CACHE"
+    printf 'LAST_IMAGE_MODE=%q\n' "$IMAGE_MODE"
+    printf 'LAST_KV_FORMAT=%q\n' "$PREFERRED_KV"
+    printf 'LAST_REASONING_EFFORT=%q\n' "$PREFERRED_EFFORT"
+    printf 'LAST_MAX_CONCURRENT_REQUESTS=%q\n' "$MAX_CONCURRENT_REQUESTS"
   } > "$tmp_file"
   chmod 600 "$tmp_file"
   mv "$tmp_file" "$CONFIG_FILE"
@@ -416,9 +420,10 @@ elif [[ "$EXPERT_FILE_CACHE" == on ]]; then
   echo "错误：当前 Splash CLI 未确认支持 --expert-file-cache，请升级至 1.9.1 或更高版本，或选择 off。" >&2
   exit 2
 fi
-unset splash_help
 
 # 2) Select a model: last choice, local model scan, Hugging Face search, or manual ID/path.
+LAST_IMAGE_MODE="${LAST_IMAGE_MODE:-on}" LAST_KV_FORMAT="${LAST_KV_FORMAT:-int8}" \
+LAST_REASONING_EFFORT="${LAST_REASONING_EFFORT:-}" LAST_MAX_CONCURRENT_REQUESTS="${LAST_MAX_CONCURRENT_REQUESTS:-}" \
 PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$LAST_MODEL" "$LAST_MODEL_DIR" "$AUTO" "$MODEL_RESULT" "$IMAGE_MODE" "$PROJECTOR_PATH" "$CLI_MODEL_DIR" <<'PY'
 import json
 import os
@@ -588,7 +593,7 @@ def find_projector(model_dir, configured_projector):
     bf16 = [p for p in matches if os.path.basename(p).lower() == "mmproj-bf16.gguf"]
     if len(bf16) == 1:
         return bf16[0]
-    if auto and _prompt_tty is None:
+    if auto and (not matches or _prompt_tty is None):
         if matches:
             sys.exit("找到多个视觉投影文件，请指定 --mmproj FILE 或 --text-only。")
         return ""
@@ -608,6 +613,76 @@ def find_projector(model_dir, configured_projector):
         raise ValueError(f"视觉投影文件无效：{path}")
     return path
 
+
+def select_option(title, choices, default):
+    if default not in choices:
+        default = next(iter(choices))
+    if auto:
+        return default
+    print("\n" + title)
+    numbers = {str(i): value for i, value in enumerate(choices, 1)}
+    for number, value in numbers.items():
+        print(f"  {number}. {value} · {choices[value]}")
+    while True:
+        answer = prompt_input(f"输入编号或名称 [回车选 {default}]：").strip().lower()
+        value = numbers.get(answer, answer or default)
+        if value in choices:
+            return value
+        print("请输入上面列出的编号或名称。")
+
+
+def inference_options(model, model_dir, options):
+    # Published MLX and generic model.gguf targets may only name the model in the parent folder.
+    folder = os.path.dirname(model_dir) if os.path.isfile(model_dir) else model_dir
+    names = [model.rsplit("/", 1)[-1], os.path.basename(folder), os.path.basename(os.path.dirname(folder))]
+    name = re.sub(r"[^a-z0-9/]", "", "/".join(names).lower())
+    formats = {"int8": "通用，内存和精度均衡", "bf16": "高精度，KV 内存约翻倍"}
+    if "qwen435ba3b" in name:
+        formats["nvfp4"] = "4 位，适合长上下文"
+    elif "museglimmer15" in name:
+        formats["q4_gs32_zpf16"] = "4 位，适合长上下文"
+    last_kv = os.getenv("LAST_KV_FORMAT", "int8")
+    kv = select_option("KV 缓存格式", formats, last_kv)
+    if last_kv not in formats:
+        print(f"无法确认当前模型支持 {last_kv}，本次使用 {kv}。")
+    # An automatic fallback must not replace the user's last explicit choice.
+    preferred_kv = last_kv if auto and last_kv in ("nvfp4", "q4_gs32_zpf16") else kv
+
+    efforts = {
+        "auto": "跟随 Splash", "none": "尽量关闭思考", "minimal": "极低", "low": "低",
+        "medium": "中", "high": "高", "xhigh": "很高", "max": "最高",
+    }
+    preferred_effort = os.getenv("LAST_REASONING_EFFORT") or str(options.get("--default-reasoning-effort") or "auto")
+    if preferred_effort == "off":
+        preferred_effort = "none"
+    if preferred_effort not in efforts:
+        preferred_effort = "auto"
+    if re.search(r"(^|/)flint", name) or os.getenv("SPLASH_REASONING_EFFORT"):
+        print("当前模型或环境已决定思考方式，跳过默认思考强度。")
+        effort = "auto"
+    else:
+        hint = "Qwen4 实际档位为 none / low / high / xhigh" if "qwen435ba3b" in name else "实际档位取决于模型"
+        effort = select_option(f"默认思考强度（请求未指定时生效，{hint}）", efforts, preferred_effort)
+        preferred_effort = effort
+
+    limit = os.getenv("LAST_MAX_CONCURRENT_REQUESTS") or str(options.get("--max-concurrent-requests") or 4)
+    limits = {str(i) for i in range(1, 65)}
+    if limit not in limits:
+        limit = "4"
+    while not auto:
+        answer = prompt_input(f"最大并发请求数 [1–64，单人建议 1–2，回车选 {limit}]：").strip()
+        if not answer:
+            break
+        if answer in limits:
+            limit = answer
+            break
+        print("请输入 1–64 之间的整数。")
+    return {
+        "kv_format": kv, "reasoning_effort": effort, "max_concurrent_requests": limit,
+        "preferred_kv": preferred_kv, "preferred_effort": preferred_effort,
+    }
+
+
 def save(model, model_dir=""):
     configured_path = app_models.get(path_key(model_dir))
     model_dir = configured_path or model_dir
@@ -617,26 +692,31 @@ def save(model, model_dir=""):
         print(f"Splash.app 草稿路径已失效：{draft_dir}，继续检查模型依赖。", file=sys.stderr)
         draft_dir = ""
 
-    image_enabled = image_mode != "off"
+    image_enabled = (image_mode or os.getenv("LAST_IMAGE_MODE")) != "off"
     if not auto and not image_mode:
+        default = "开启" if image_enabled else "关闭（纯文本）"
         while True:
-            answer = prompt_input("启用图片识别？[Y/n，回车默认开启]：").strip().lower()
-            if answer in ("", "y", "yes", "n", "no"):
-                image_enabled = answer not in ("n", "no")
+            answer = prompt_input(f"启用图片识别？[y/n，n 为纯文本，回车选{default}]：").strip().lower()
+            if not answer:
+                break
+            if answer in ("y", "yes", "n", "no"):
+                image_enabled = answer in ("y", "yes")
                 break
             print("请输入 y 或 n。")
+    # A missing projector only disables vision for this launch.
+    preferred_image_mode = "on" if image_enabled else "off"
     mmproj = find_projector(model_dir, files.get("projector")) if image_enabled else ""
     if image_enabled and model_dir and not mmproj and gguf_target_identity(model_dir):
         image_enabled = False
     app_args = []
-    if configured_path:
-        options = app_preferences.get("launchOptions", {})
-        for flag in ("--max-context", "--max-concurrent-requests", "--thinking-token-budget", "--default-reasoning-effort"):
-            if options.get(flag):
-                app_args.extend((flag, str(options[flag])))
+    options = app_preferences.get("launchOptions", {}) if configured_path else {}
+    for flag in ("--max-context", "--thinking-token-budget"):
+        if options.get(flag):
+            app_args.extend((flag, str(options[flag])))
     result = {
         "model": model, "model_dir": model_dir, "draft_dir": draft_dir,
         "app_args": app_args, "image_enabled": image_enabled, "mmproj": mmproj,
+        "image_mode": preferred_image_mode, **inference_options(model, model_dir, options),
     }
     with open(output_path, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False)
@@ -1095,6 +1175,30 @@ PY
 
 MODEL="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["model"])' "$MODEL_RESULT")"
 MODEL_DIR="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("model_dir", ""))' "$MODEL_RESULT")"
+read -r IMAGE_MODE KV_FORMAT REASONING_EFFORT MAX_CONCURRENT_REQUESTS PREFERRED_KV PREFERRED_EFFORT < <(python3 -c '
+import json, sys
+s = json.load(open(sys.argv[1]))
+print(s["image_mode"], s["kv_format"], s["reasoning_effort"], s["max_concurrent_requests"],
+      s["preferred_kv"], s["preferred_effort"])
+' "$MODEL_RESULT")
+
+# Older CLIs can still use their defaults. Reject unsupported overrides before stopping a service.
+TUNING_ARGS=()
+add_tuning_option() {
+  if [[ "$splash_help" == *"$1"* ]]; then
+    TUNING_ARGS+=("$1" "$2")
+  elif [[ "$2" != "$3" ]]; then
+    echo "当前 Splash CLI 未确认支持 $1，请升级 Splash 或恢复默认值 $3。" >&2
+    exit 2
+  fi
+}
+add_tuning_option --kv-format "$KV_FORMAT" int8
+add_tuning_option --max-concurrent-requests "$MAX_CONCURRENT_REQUESTS" 4
+if [[ "$REASONING_EFFORT" != auto ]]; then
+  add_tuning_option --default-reasoning-effort "$REASONING_EFFORT" auto
+fi
+unset splash_help
+
 # Validate local dependencies before prompting for secrets or touching a running service.
 if [[ -n "$MODEL_DIR" ]]; then
   python3 "$SCRIPT_DIR/lib/splash_dependencies.py" "$MODEL_RESULT" --draft-model "$CLI_DRAFT_MODEL"
@@ -1285,11 +1389,14 @@ if [[ "$ACTUAL_GPU_LIMIT" != "$GPU_LIMIT_MB" ]]; then
   fi
 fi
 
-# Save the last selected model only after the selections are valid.
+# Save the last selected model and preferences only after validation.
 save_model_config
 
 # Splash uses binary G units too. This caps Splash's Metal allocation budget.
 ARGS=(serve --model "$MODEL" --port "$PORT" --host "$BIND_HOST" --max-memory "${MEMORY_GB}G")
+if (( ${#TUNING_ARGS[@]} )); then
+  ARGS+=("${TUNING_ARGS[@]}")
+fi
 if [[ "$CACHE_FLAG_SUPPORTED" == 1 ]]; then
   ARGS+=(--expert-file-cache "$EXPERT_FILE_CACHE")
 fi
@@ -1330,6 +1437,7 @@ elif [[ -n "$MMPROJ" ]]; then
 else
   echo '图片识别：由模型文件决定'
 fi
+echo "KV 缓存：$KV_FORMAT · 默认思考：$REASONING_EFFORT · 最大并发：$MAX_CONCURRENT_REQUESTS"
 echo "macOS GPU 上限：${MEMORY_GB} GiB (${GPU_LIMIT_MB} MiB)"
 echo "Splash Metal 上限：${MEMORY_GB}G"
 if [[ "$CACHE_FLAG_SUPPORTED" == 1 ]]; then
