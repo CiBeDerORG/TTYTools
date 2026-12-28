@@ -106,11 +106,15 @@ def gguf_identity(filename: str) -> tuple[str, str | None]:
     return model_name or stem or "GGUF 模型", match.group(1).upper() if match else None
 
 
-def _mlx_name(directory: Path) -> str:
+def _mlx_name(directory: Path) -> str | None:
     try:
         config = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return directory.name
+        return None
+    if not isinstance(config, dict) or not config:
+        return None
+    if config.get("architectures") is not None and not isinstance(config["architectures"], list):
+        return None
     for key in ("_name_or_path", "name_or_path", "model_name"):
         value = config.get(key)
         if isinstance(value, str) and value.strip():
@@ -157,12 +161,12 @@ def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
             and (current_path / name).is_file()
         )
         if "config.json" in files and safetensors:
-            if dependencies.looks_like_draft(current_path):
+            model_name = _mlx_name(current_path)
+            if not model_name or dependencies.looks_like_draft(current_path):
                 dirs[:] = []
                 continue
             target_path = str(current_path)
             if target_path not in seen:
-                model_name = _mlx_name(current_path)
                 targets.append({
                     "path": target_path, "model_name": model_name, "variant": None,
                     "kind": "MLX", "files": [str(current_path / name) for name in safetensors],
@@ -812,6 +816,13 @@ def complete_quantization(source: Path, repository: Path, local: Path) -> Path |
     lock_path = parent / (".sync-" + hashlib.sha256(destination.name.encode()).hexdigest()[:24] + ".lock")
     with os.fdopen(os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # Only a weight repair needs a full comparison of the existing shards.
+        weights = {name for name in expected if is_main_gguf(name) or name.casefold().endswith(".safetensors")}
+        if weights.intersection(missing):
+            filecmp.clear_cache()
+            for name in weights.intersection(actual):
+                if not filecmp.cmp(source / name, destination / name, shallow=False):
+                    raise ValueError(f"已有分片与仓库内容不同，已停止补全：{name}")
         if staging.resolve() != staging:
             raise ValueError("补全暂存目录路径异常")
         staging.mkdir(exist_ok=True)
@@ -1009,15 +1020,13 @@ def publish_model(launcher: Path) -> None:
 
 
 def process_uses_path(path: Path) -> bool:
-    try:
-        result = subprocess.run(
-            ["/bin/ps", "-axo", "pid=,command="],
-            capture_output=True, text=True, check=False,
-        )
-    except OSError:
-        return False
-    needle = str(path)
-    return any(needle in line and "ps -axo" not in line for line in result.stdout.splitlines())
+    result = subprocess.run(
+        ["/bin/ps", "-axww", "-o", "pid=,command="],
+        capture_output=True, text=True, check=False,
+    )
+    if result.returncode or not result.stdout.strip():
+        raise RuntimeError("无法确认模型是否被进程占用，已取消操作")
+    return str(path) in result.stdout
 
 
 def uninstall_model() -> None:
@@ -1054,12 +1063,16 @@ def uninstall_model() -> None:
         print("正在逐文件比对内外模型内容，确保不会删除唯一副本……")
         filecmp.clear_cache()
         source = repository / relative
-        if any(not filecmp.cmp(source / name, version / name, shallow=False)
-               for name in file_manifest(source)):
+        files = file_manifest(version)
+        if not files or any(not filecmp.cmp(source / name, version / name, shallow=False)
+                            for name in files):
             print("安全检查失败：内外模型文件内容不同，未删除。")
             return
         if process_uses_path(version):
             print("模型正在使用，未删除。")
+            return
+        if file_manifest(source) != files or file_manifest(version) != files:
+            print("安全检查失败：内外模型文件已变化，未删除。")
             return
         shutil.rmtree(version)
         print("量化版本已卸载，外置仓库中的原始模型不会受影响。")
@@ -1113,11 +1126,16 @@ def check_model_folder(folder: Path) -> list[str]:
             index_path = Path(current) / "model.safetensors.index.json"
             try:
                 index = json.loads(index_path.read_text(encoding="utf-8"))
-                weight_map = index.get("weight_map", {})
-                missing = sorted({
-                    filename for filename in weight_map.values()
-                    if not (Path(current) / filename).is_file()
-                })
+                weight_map = index.get("weight_map") if isinstance(index, dict) else None
+                if not isinstance(weight_map, dict) or not weight_map:
+                    raise ValueError("无效的分片索引")
+                if any(not isinstance(name, str) or not name.casefold().endswith(".safetensors")
+                       for name in weight_map.values()):
+                    raise ValueError("无效的分片文件名")
+                shards = set(weight_map.values())
+                if any(Path(name).is_absolute() or ".." in Path(name).parts for name in shards):
+                    raise ValueError("无效的分片路径")
+                missing = sorted(name for name in shards if not (Path(current) / name).is_file())
                 if missing:
                     issues.append("Safetensors 缺少分片：" + ", ".join(missing[:8]))
             except (OSError, ValueError):

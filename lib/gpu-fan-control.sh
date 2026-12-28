@@ -299,7 +299,6 @@ ttytools_fan_build_binary() {
 ttytools_fan_ensure_installed() {
   ttytools_fan_build_binary || return 1
   sudo install -d -o root -g wheel -m 755 /usr/local/bin /usr/local/etc /usr/local/var/run /usr/local/var/log || return 1
-  ttytools_fan_install_plist || return 1
 
   if [ ! -f "$TTYTOOLS_FAN_CONF" ]; then
     ttytools_fan_load_curve
@@ -343,6 +342,7 @@ ttytools_fan_start() {
   ttytools_fan_check_conflicts || return 1
   ttytools_fan_ensure_installed || return
   ttytools_fan_read_hw_max >/dev/null || return 1
+  ttytools_fan_install_plist || return 1
 
   sudo "$TTYTOOLS_FAN_BIN" -c "$TTYTOOLS_FAN_CONF" resume >/dev/null 2>&1 || true
   if ttytools_fan_service_loaded; then
@@ -372,7 +372,8 @@ ttytools_fan_refresh_status_panel() {
   status="$(sudo "$TTYTOOLS_FAN_BIN" -j -c "$TTYTOOLS_FAN_CONF" status 2>/dev/null)" || status=""
   have_temp="$(printf "%s\n" "$status" | sed -n 's/.*"have_temp":\(true\|false\).*/\1/p' | head -n 1)"
   temp="$(printf "%s\n" "$status" | sed -n 's/.*"temp":\([-0-9.]*\).*/\1/p' | head -n 1)"
-  rpm="$(printf "%s\n" "$status" | sed -n 's/.*"rpm":\([-0-9.]*\).*/\1/p' | head -n 1)"
+  # Only the top-level rpm is the current reading. The arrays also contain rpm.
+  rpm="$(printf "%s\n" "$status" | sed -n 's/,"fans":.*//;s/.*"rpm":\([-0-9.]*\).*/\1/p' | head -n 1)"
 
   if [ "$have_temp" != "true" ] || ! [[ "$temp" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
     temp="N/A"
@@ -506,8 +507,7 @@ ttytools_fan_pause_control() {
   fi
   if ttytools_fan_service_loaded; then
     if sudo "$TTYTOOLS_FAN_BIN" -c "$TTYTOOLS_FAN_CONF" pause; then
-      sleep 4
-      printf "已暂停动态曲线，风扇控制权已交还 macOS。\n"
+      printf "已请求暂停动态曲线，后台控制器将把风扇控制权交还 macOS。\n"
     else
       printf "暂停动态温控失败。\n" >&2
       return 1

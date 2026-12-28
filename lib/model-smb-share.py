@@ -102,6 +102,8 @@ def smb_hash_status(username: str) -> tuple[bool | None, str]:
     output = (result.stdout + result.stderr).strip()
     if result.returncode:
         return None, output or f"pwpolicy 退出状态 {result.returncode}"
+    if not output:
+        return None, "pwpolicy 未返回密码哈希类型"
     # pwpolicy output varies by macOS release. Do not claim enabled unless
     # SMB-NT is explicitly present and not explicitly marked disabled.
     lines = [line.strip() for line in output.splitlines() if "SMB-NT" in line.upper()]
@@ -177,17 +179,17 @@ def initialize_smb_user_auth() -> bool:
     command = [DSCL, "."] if os.geteuid() == 0 else ["/usr/bin/sudo", DSCL, "."]
     wait_status = pty.spawn(command)
     reset_code = os.waitstatus_to_exitcode(wait_status)
-    if reset_code:
-        print("dscl 密码初始化失败。为避免留下半完成状态，尝试关闭 SMB-NT 哈希生成。")
-        sudo_run([PWPolicy, "-u", username, "-sethashtypes", "SMB-NT", "off"])
-        print("没有保存或记录密码。请检查 macOS 的密码策略及 FileVault 状态。")
-        return False
-
-    after, after_detail = smb_hash_status(username)
+    after, after_detail = smb_hash_status(username) if not reset_code else (None, "")
     if after is not True:
-        print("密码命令已执行，但系统无法确认 SMB-NT 已启用。")
-        print(after_detail)
-        sudo_run([PWPolicy, "-u", username, "-sethashtypes", "SMB-NT", "off"])
+        if reset_code:
+            print("dscl 密码初始化失败。请检查 macOS 的密码策略及 FileVault 状态。")
+        else:
+            print("密码命令已执行，但系统无法确认 SMB-NT 已启用。")
+            print(after_detail)
+        if before is False:
+            rollback = sudo_run([PWPolicy, "-u", username, "-sethashtypes", "SMB-NT", "off"])
+            if rollback.returncode:
+                print("未能恢复原来的 SMB-NT 设置，请手动检查。")
         return False
 
     sacl_ok, sacl_message = add_user_to_smb_sacl(username)
@@ -278,17 +280,19 @@ def validate_share_name(name: str) -> bool:
     return bool(name and len(name) <= 80 and not re.search(r"[\\/:\x00-\x1f]", name))
 
 
-def create_or_update_share(repository: Path, share_name: str, read_only: bool) -> bool:
+def create_or_update_share(repository: Path, share_name: str, read_only: bool, *, edit_only: bool = False) -> bool:
     repository = repository.resolve()
     if not repository.is_dir():
         print(f"模型仓库不存在或磁盘未挂载：{repository}")
         return False
-    if not sudo_ready() or not ensure_smb_service():
-        return False
-
     config = load_config()
     record_name = str(config.get("record_name") or RECORD_PREFIX)
     existing_config_path = str(config.get("path") or "")
+    if edit_only and (not config.get("record_name") or existing_config_path != str(repository)):
+        print("共享配置与当前模型仓库不匹配，未修改共享。")
+        return False
+    if not sudo_ready() or (not edit_only and not ensure_smb_service()):
+        return False
     if existing_config_path and os.path.realpath(existing_config_path) != str(repository):
         if find_share_record(record_name, existing_config_path):
             print("检测到 TTYTools 之前管理的共享指向另一个目录。")
@@ -306,8 +310,11 @@ def create_or_update_share(repository: Path, share_name: str, read_only: bool) -
                 return False
 
     args = [SHARING]
-    if find_share_record(record_name, str(repository)):
+    if share_text_has_record(listing, record_name, str(repository)):
         args.extend(["-e", record_name])
+    elif edit_only:
+        print("未找到匹配的系统共享记录，请先选择「开启 / 更新 SMB 共享」。")
+        return False
     else:
         args.extend(["-a", str(repository)])
 
@@ -434,12 +441,16 @@ def smb_menu() -> None:
 
         if choice == "0":
             return
-        if choice == "1":
+        if choice in ("1", "3", "4"):
+            if choice != "1" and not config.get("path"):
+                print("请先开启 SMB 共享。")
+                continue
             try:
                 repository = common.repository_module().active_repository()
             except (OSError, ValueError, RuntimeError) as exc:
                 print(f"模型仓库不可用：{exc}")
                 continue
+        if choice == "1":
             default_name = str(config.get("share_name") or repository.name)
             name = input(f"共享名称 [{default_name}]：").strip() or default_name
             if not validate_share_name(name):
@@ -454,22 +465,12 @@ def smb_menu() -> None:
             if input("确认关闭 TTYTools 管理的共享？[y/N]：").strip().casefold() in ("y", "yes"):
                 disable_share()
         elif choice == "3":
-            if not config.get("path"):
-                print("请先开启 SMB 共享。")
-                continue
             name = input("输入新的 Windows 共享名称：").strip()
             if not validate_share_name(name):
                 print("共享名称无效。")
                 continue
-            path = Path(str(config.get("path", "")))
-            if not path.is_dir():
-                print("共享目录当前不可访问，可能外置磁盘未挂载。")
-                continue
-            create_or_update_share(path, name, bool(config.get("read_only", True)))
+            create_or_update_share(repository, name, bool(config.get("read_only", True)), edit_only=True)
         elif choice == "4":
-            if not config.get("path"):
-                print("请先开启 SMB 共享。")
-                continue
             print("  1. 只读（默认，防止 Windows 误删模型）")
             print("  2. 读写")
             print("  0. 返回")
@@ -477,11 +478,8 @@ def smb_menu() -> None:
             if access == "0":
                 continue
             if access in ("1", "2"):
-                path = Path(str(config.get("path", "")))
-                if not path.is_dir():
-                    print("共享目录当前不可访问，可能外置磁盘未挂载。")
-                    continue
-                create_or_update_share(path, str(config.get("share_name") or path.name), access == "1")
+                create_or_update_share(repository, str(config.get("share_name") or repository.name),
+                                       access == "1", edit_only=True)
             else:
                 print("无效选项。")
         elif choice == "5":

@@ -75,4 +75,23 @@ if ttytools_fan_validate_curve 4900 >/dev/null 2>&1; then
   exit 1
 fi
 
-printf "GPU fan curve tests passed.\n"
+# Preparing the editor and failing the hardware check must not enable autostart.
+TTYTOOLS_FAN_CONF="$tmp/curve.tsv"
+ttytools_fan_require_macos() { :; }
+ttytools_fan_build_binary() { :; }
+ttytools_fan_check_conflicts() { :; }
+ttytools_fan_install_plist() { touch "$tmp/plist"; }
+ttytools_fan_read_hw_max() { return 1; }
+sudo() { printf '%s\n' '{"have_temp":true,"temp":60,"rpm":2170,"fans":[{"rpm":2170}],"curve":[{"rpm":5000}]}'; }
+sleep() { :; }
+
+ttytools_fan_ensure_installed >/dev/null
+[ ! -e "$tmp/plist" ]
+if ttytools_fan_start >/dev/null; then exit 1; fi
+[ ! -e "$tmp/plist" ]
+ttytools_fan_read_hw_max() { echo 5000; }
+ttytools_fan_start >/dev/null
+[ -f "$tmp/plist" ]
+[[ "$(ttytools_fan_refresh_status_panel 5000 RPM)" == *"2170 RPM"* ]]
+
+printf "GPU fan control tests passed.\n"

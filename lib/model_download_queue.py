@@ -527,7 +527,11 @@ def settle(task_id, outcome=None, error=""):
 
 def claim(task_id):
     with lock("queue"):
-        t = get_task(task_id)
+        try:
+            t = get_task(task_id)
+        except FileNotFoundError:
+            # The user may have deleted a queued task since the worker listed it.
+            return None
         if t["desired"] != "run" or t["state"] not in ("queued", "waiting_disk"):
             return None
         t.update(state="starting", updated=time.time(), error="", speed=0)

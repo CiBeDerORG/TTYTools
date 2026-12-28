@@ -124,6 +124,34 @@ class ModelPublishTests(unittest.TestCase):
                 self.assertFalse((local / relative).exists())
                 self.assertTrue((external / relative / "model-Q4_K_M.gguf").exists())
 
+    def test_uninstall_keeps_local_copy_on_ps_failure_or_external_disconnect(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            local, repo = base / "local", base / "repo"
+            version = Path("author/model/Q4")
+            for root in (local, repo):
+                (root / version).mkdir(parents=True)
+                (root / version / "model.gguf").write_bytes(b"weights")
+            with patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "active_repository", return_value=repo), \
+                    patch("builtins.input", side_effect=lambda prompt: "y" if "[y/N]" in prompt else "1"):
+                for failure in (OSError(), model_publish.subprocess.CompletedProcess([], 1, stdout="")):
+                    with patch.object(model_publish.subprocess, "run", side_effect=[failure]):
+                        model_publish.uninstall_model()
+                    self.assertTrue((local / version / "model.gguf").exists())
+
+                def disconnect(at):
+                    for check in range(1, 4):
+                        if check == at:
+                            (repo / version).rename(repo / "offline")
+                        yield False
+
+                for check in (2, 3):  # Before content comparison, or just before deletion.
+                    with patch.object(model_publish, "process_uses_path", side_effect=disconnect(check)):
+                        model_publish.uninstall_model()
+                    self.assertTrue((local / version / "model.gguf").exists())
+                    (repo / "offline").rename(repo / version)
+
     def test_cache_retained_when_splash_shutdown_fails(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -200,6 +228,27 @@ class ModelPublishTests(unittest.TestCase):
                     patch.object(model_publish, "launch_model") as launch:
                 model_publish.publish_model(base / "start-splash.sh")
                 launch.assert_called_once()
+
+    def test_repair_checks_existing_shards_only_when_adding_weights(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(model_publish, "process_uses_path", return_value=False):
+            base = Path(tmp).resolve()
+            repo, local = base / "repo", base / "local"
+            src, dst = repo / "author/model/Q4", local / "author/model/Q4"
+            src.mkdir(parents=True)
+            dst.mkdir(parents=True)
+            first, second = "model-00001-of-00002.gguf", "model-00002-of-00002.gguf"
+            (src / first).write_bytes(b"new")
+            (src / second).write_bytes(b"two")
+            (dst / first).write_bytes(b"old")
+            with self.assertRaisesRegex(ValueError, "已有分片"):
+                model_publish.complete_quantization(src, repo, local)
+            self.assertFalse((dst / second).exists())
+            (dst / first).write_bytes(b"new")
+            self.assertEqual(model_publish.complete_quantization(src, repo, local), dst)
+            (src / "mmproj.gguf").write_bytes(b"visual")
+            with patch.object(model_publish.filecmp, "cmp", wraps=model_publish.filecmp.cmp) as compare:
+                self.assertEqual(model_publish.complete_quantization(src, repo, local), dst)
+                self.assertEqual([call.args[0].name for call in compare.call_args_list], ["mmproj.gguf"])
 
     def test_overwrite_rolls_back_on_interrupt_and_recovers_crash_backup(self):
         import os
@@ -444,6 +493,30 @@ class ModelPublishTests(unittest.TestCase):
             self.assertEqual(len(targets), 1)
             self.assertEqual(targets[0]["kind"], "MLX")
             self.assertEqual(targets[0]["model_name"], "Example-MLX")
+
+    def test_invalid_mlx_metadata_cannot_replace_local_weights(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(model_publish, "process_uses_path", return_value=False):
+            base = Path(tmp).resolve()
+            repo, local = base / "repo", base / "local"
+            src, dst = repo / "author/model/MLX", local / "author/model/MLX"
+            config = '{"model_type":"test"}'
+            for folder in (src, dst):
+                folder.mkdir(parents=True)
+                (folder / "config.json").write_text(config)
+                (folder / "model.safetensors").write_bytes(b"new" if folder == src else b"old")
+            for broken in ("{", "[]", "{}"):
+                (src / "config.json").write_text(broken)
+                self.assertFalse(model_publish.valid_quantization(src))
+            self.assertIsNone(model_publish.copy_quantization(src, repo, local, overwrite=True))
+            self.assertEqual((dst / "model.safetensors").read_bytes(), b"old")
+            (src / "config.json").write_text(config)
+            index = src / "model.safetensors.index.json"
+            for broken in ("[]", "{}", '{"weight_map":[]}', '{"weight_map":{"x":1}}',
+                           '{"weight_map":{"x":"missing.safetensors"}}'):
+                index.write_text(broken)
+                self.assertFalse(model_publish.valid_quantization(src))
+            index.write_text('{"weight_map":{"x":"model.safetensors"}}')
+            self.assertTrue(model_publish.valid_quantization(src))
 
     def test_copy_source_rejects_symlinks_outside_repository(self):
         with tempfile.TemporaryDirectory() as temporary:

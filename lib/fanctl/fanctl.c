@@ -555,10 +555,12 @@ static double clampd(double v, double lo, double hi) {
 /* `mode = auto` picks whichever method this machine actually supports, so the
  * same config works on a Mac where F0Mn is writable and one where it is not. */
 static int resolve_mode(const fan_t *f, int mode, bool verbose) {
-    bool floor_ok = f->has_fmin && skey_writable(&f->fmin);
+    /* The writability probe itself writes to the SMC. */
+    bool floor_ok = f->has_fmin && (g_dry || skey_writable(&f->fmin));
     if (mode == MODE_AUTO) {
         if (floor_ok) {
-            if (verbose) logf_("mode auto -> floor (F%dMn is writable)", f->idx);
+            if (verbose) logf_("mode auto -> floor (F%dMn %s)", f->idx,
+                               g_dry ? "not tested in dry run" : "is writable");
             return MODE_FLOOR;
         }
         if (f->has_mode) {
@@ -684,6 +686,7 @@ static bool fan_release(const fan_t *f, const cfg_t *c) {
 }
 
 static bool fanset_release(const fanset_t *fs, const cfg_t *c) {
+    if (g_dry) return true;
     bool ok = true;
     for (int i = 0; i < fs->n; i++) ok &= fan_release(&fs->f[i], c);
     return ok;
@@ -812,22 +815,40 @@ static int run_daemon(const char *conf) {
          * launchd round trip. */
         bool paused = (stat(PAUSE_FILE, &st) == 0);
         if (paused != was_paused) {
+            if (paused && !fanset_release(&fans, &cfg)) {
+                logf_("warn: could not restore SMC control on pause, retrying");
+                sleep_sec(cfg.poll);
+                continue;
+            }
             was_paused = paused;
             logf_("%s", paused ? "paused - fan returned to SMC control" : "resumed");
-            if (paused && !g_dry) fanset_release(&fans, &cfg);
             applied = -1; rpm = -1; ewma = -1;
-            level = 0; pending_dir = 0; logged_level = -1;
+            level = 0; pending_dir = 0; logged_level = -1; fail_streak = 0;
         }
         if (paused) { sleep_sec(cfg.poll); continue; }
 
         double temp, peak, safety_peak;
         const char *hot = NULL, *safety_hot = NULL;
-        if (!sensors_sample(cfg.aggregate, &temp, &peak, &hot) ||
-            !safety_sensors_sample(&safety_peak, &safety_hot)) {
+        bool have_gpu = sensors_sample(cfg.aggregate, &temp, &peak, &hot);
+        bool have_safety = safety_sensors_sample(&safety_peak, &safety_hot);
+        bool emergency = (have_gpu && peak >= cfg.critical_temp) ||
+                         (have_safety && safety_peak >= cfg.safety_critical_temp);
+        if (!have_gpu || !have_safety) {
             if (++fail_streak == 3) {
-                logf_("error: sensors unreadable, returning fan to SMC control");
-                fanset_release(&fans, &cfg);
+                if (fanset_release(&fans, &cfg)) {
+                    logf_("error: sensors unreadable, returned fan to SMC control");
+                } else {
+                    logf_("error: sensors unreadable, could not restore SMC control, retrying");
+                    --fail_streak;
+                }
                 applied = -1;
+            }
+            if (fail_streak < 3 && emergency && !g_dry) {
+                /* Keep protecting against heat until handoff actually succeeds. */
+                bool wrote;
+                rpm = cfg.max_rpm;
+                if (!fanset_apply(&fans, &cfg, rpm, &wrote))
+                    logf_("error: emergency fan write failed");
             }
             sleep_sec(cfg.poll);
             continue;
@@ -861,8 +882,6 @@ static int run_daemon(const char *conf) {
         }
 
         double want_rpm = clampd(cfg.steps[level].rpm, cfg.min_rpm, cfg.max_rpm);
-        bool emergency = (peak >= cfg.critical_temp ||
-                          safety_peak >= cfg.safety_critical_temp); /* raw, unsmoothed */
         if (emergency) want_rpm = cfg.max_rpm;
 
         /* The curve is a step function, and writing its jump straight to F0Tg
@@ -1188,7 +1207,7 @@ static int cmd_pause(bool on) {
             return 1;
         }
         fclose(f);
-        printf("paused - the daemon hands the fan back within one poll\n");
+        printf("pause requested\n");
     } else {
         if (unlink(PAUSE_FILE) != 0 && errno != ENOENT) {
             fprintf(stderr, "cannot remove %s: %s\n", PAUSE_FILE, strerror(errno));

@@ -1,5 +1,6 @@
 """Exercise launcher code without changing macOS settings or starting Splash."""
 import ast
+import json
 import os
 import re
 import subprocess
@@ -13,6 +14,7 @@ sys.path.insert(0, str(ROOT / "lib"))
 from model_download_hf import is_main_gguf, collision_suffix
 
 SCRIPT = (ROOT / "start-splash.sh").read_text(encoding="utf-8")
+MODEL_SELECTION = SCRIPT.split('python3 - "$LAST_MODEL"', 1)[1].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
 
 
 class SplashLauncherTests(unittest.TestCase):
@@ -40,10 +42,33 @@ class SplashLauncherTests(unittest.TestCase):
         self.assertEqual(launch_guard("0.0.0.0", "configured").returncode, 0)
         self.assertIn('read -r -s -p "Splash API Key：" API_KEY', guard)
 
+    def test_auto_gguf_without_terminal_or_projector(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            model = Path(tmp) / "Q4"
+            model.mkdir()
+            (model / "demo-Q4.gguf").write_bytes(b"test")
+            out = Path(tmp) / "model.json"
+            subprocess.run([sys.executable, "-", "", "", "1", str(out), "", "", str(model)],
+                           input=MODEL_SELECTION, text=True, start_new_session=True, check=True,
+                           env={**os.environ, "HOME": tmp, "PYTHONPATH": str(ROOT / "lib")})
+            self.assertFalse(json.loads(out.read_text())["image_enabled"])
+
+    def test_auto_key_is_not_printed_to_logs(self):
+        block = SCRIPT[SCRIPT.index("MANUAL_KEY=0"):SCRIPT.index("# 4) Port selection.")]
+        stubs = """
+            AUTO=1 USE_APP_KEY=0 KEYCHAIN_READABLE=1 SAVED_KEY="" DISABLED_SENTINEL=disabled
+            get_saved_key() { return 0; }
+            save_key() { return "$SAVE_STATUS"; }
+            python3() { echo dummy-key; }
+        """
+        for status in (0, 1):
+            result = subprocess.run(["bash", "-c", stubs + block], text=True, capture_output=True,
+                                    env={**os.environ, "SAVE_STATUS": str(status)})
+            self.assertEqual(result.returncode, status)
+            self.assertNotIn("dummy-key", result.stdout + result.stderr)
+
     def test_local_model_identification_preserves_nomtp_and_collision_suffix(self):
-        start = SCRIPT.index('python3 - "$LAST_MODEL"')
-        source = SCRIPT[start:].split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-        tree = ast.parse(source)
+        tree = ast.parse(MODEL_SELECTION)
         functions = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                      and node.name in ("local_id", "gguf_identity")]
         namespace = {"os": os, "re": re, "is_main_gguf": is_main_gguf,

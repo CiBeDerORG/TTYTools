@@ -55,7 +55,9 @@ class ModelSmbShareTests(unittest.TestCase):
         )
         with patch.object(smb, "PWPolicy", "/usr/bin/python3"), patch.object(smb, "run", return_value=completed):
             enabled, _ = smb.smb_hash_status("testuser")
-        self.assertFalse(enabled)
+            self.assertIs(enabled, False)
+            completed.stdout = ""
+            self.assertIsNone(smb.smb_hash_status("testuser")[0])
 
     def test_smb_hash_status_detects_explicit_smb_nt(self):
         completed = __import__("subprocess").CompletedProcess(
@@ -64,6 +66,47 @@ class ModelSmbShareTests(unittest.TestCase):
         with patch.object(smb, "PWPolicy", "/usr/bin/python3"), patch.object(smb, "run", return_value=completed):
             enabled, _ = smb.smb_hash_status("testuser")
         self.assertTrue(enabled)
+
+    def test_failed_auth_only_rolls_back_a_previously_disabled_hash(self):
+        with patch("builtins.input", return_value="y"), patch.object(smb, "current_user", return_value="user"), \
+                patch.object(smb, "sudo_ready", return_value=True), patch.object(smb, "sudo_run") as sudo, \
+                patch.object(smb, "smb_hash_status") as status, patch.object(smb.pty, "spawn") as spawn, \
+                patch("builtins.print"):
+            sudo.return_value.returncode = 0
+            for before in (True, None, False):
+                for exit_status in (256, 0):
+                    with self.subTest(before=before, exit_status=exit_status):
+                        sudo.reset_mock()
+                        spawn.return_value = exit_status
+                        status.side_effect = [(before, ""), (None, "unknown")]
+                        self.assertFalse(smb.initialize_smb_user_auth())
+                        changes = [call.args[0][-1] for call in sudo.call_args_list]
+                        self.assertEqual(changes, ["on", "off"] if before is False else ["on"])
+
+    def test_share_edits_require_current_repository_and_existing_record(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smb.common, "repository_module") as module, \
+                patch.object(smb, "load_config") as config, patch.object(smb, "save_config"), \
+                patch.object(smb, "sudo_ready", return_value=True), patch.object(smb, "sudo_run") as sudo, \
+                patch.object(smb, "list_share_records") as records, patch.object(smb, "repository_path"), \
+                patch.object(smb, "smb_hash_status", return_value=(True, "")), patch("builtins.print"):
+            root = Path(tmp).resolve()
+            other = root / "other"
+            other.mkdir()
+            config.return_value = {"path": str(root), "record_name": "Models", "share_name": "Models"}
+            sudo.return_value.returncode = 0
+            listing = f"name: Models\npath: {root}\n"
+            for choice, value in (("3", "NewName"), ("4", "2")):
+                for current, raw in ((other, listing), (root, ""), (root, listing)):
+                    with self.subTest(choice=choice, current=current, raw=raw):
+                        module.return_value.active_repository.return_value = current
+                        records.return_value = ([], raw)
+                        sudo.reset_mock()
+                        with patch("builtins.input", side_effect=[choice, value, "0"]):
+                            smb.smb_menu()
+                        if current == root and raw:
+                            self.assertEqual(sudo.call_args.args[0][:3], [smb.SHARING, "-e", "Models"])
+                        else:
+                            sudo.assert_not_called()
 
     def test_share_text_parser_matches_name_and_exact_path_across_multiple_records(self):
         listing = """name: OtherShare\npath: /Volumes/Other\nsmb: {\n}\n\nname: TTYTools-ModelRepository\npath: /Volumes/Models\nsmb: {\n}\n"""

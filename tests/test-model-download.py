@@ -561,6 +561,8 @@ mmproj-Qwen4-35B-A3B-F16.gguf""".splitlines()
                 self.assertFalse(queue.task_path(tid).exists())
                 self.assertEqual((other_stage / "keep").read_bytes(), b"keep")
                 self.assertEqual(queue.get_task(other)["state"], "queued")
+                self.assertIsNone(queue.claim(tid))
+                self.assertEqual(queue.claim(other)["id"], other)
 
     def test_delete_active_task_waits_for_worker_and_preserves_model(self):
         with tempfile.TemporaryDirectory() as tmp:

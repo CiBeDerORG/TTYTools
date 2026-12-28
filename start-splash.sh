@@ -588,6 +588,10 @@ def find_projector(model_dir, configured_projector):
     bf16 = [p for p in matches if os.path.basename(p).lower() == "mmproj-bf16.gguf"]
     if len(bf16) == 1:
         return bf16[0]
+    if auto and _prompt_tty is None:
+        if matches:
+            sys.exit("找到多个视觉投影文件，请指定 --mmproj FILE 或 --text-only。")
+        return ""
     if matches:
         print("找到多个视觉投影文件，请手动选择：", file=sys.stderr)
         for index, path in enumerate(matches, 1):
@@ -1104,6 +1108,22 @@ IMAGE_ENABLED="$(python3 -c 'import json,sys; print(int(json.load(open(sys.argv[
 
 # 3) API key: use Keychain when available; allow SSH sessions to continue safely.
 MANUAL_KEY=0
+generate_key() {
+  API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+  if save_key "$API_KEY"; then
+    echo "已生成 API Key 并保存到 macOS 钥匙串。"
+  elif [[ ! -t 1 ]]; then
+    echo "无法保存新 API Key，请在交互终端中完成首次启动。" >&2
+    exit 1
+  else
+    show_keychain_save_warning
+    MANUAL_KEY=1
+  fi
+  if [[ -t 1 ]]; then
+    printf '请复制保存本次 API Key：%s\n' "$API_KEY"
+  fi
+}
+
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
   if ! get_saved_key Splash 'API key'; then
     echo "无法读取 Splash.app 的钥匙串条目：$KEYCHAIN_READ_ERROR" >&2
@@ -1141,16 +1161,7 @@ elif [[ "$AUTO" -eq 1 ]]; then
   elif [[ -n "$SAVED_KEY" ]]; then
     API_KEY="$SAVED_KEY"
   else
-    API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-    if save_key "$API_KEY"; then
-      echo
-      echo "首次自动执行：已生成 API Key 并保存到 macOS 钥匙串，请复制保存："
-    else
-      echo
-      show_keychain_save_warning
-      echo "本次自动启动生成的临时 API Key，请复制保存："
-    fi
-    printf '%s\n' "$API_KEY"
+    generate_key
   fi
 else
   if ! get_saved_key "$KEYCHAIN_SERVICE" "$KEYCHAIN_ACCOUNT"; then
@@ -1182,14 +1193,7 @@ else
     elif [[ "$KEYCHAIN_READABLE" -eq 1 && -n "$SAVED_KEY" ]]; then
       API_KEY="$SAVED_KEY"
     else
-      API_KEY="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
-      if save_key "$API_KEY"; then
-        echo "已生成并保存 API Key，请复制保存："
-      else
-        show_keychain_save_warning
-        echo "本次启动使用的 API Key，请复制保存："
-      fi
-      printf '%s\n' "$API_KEY"
+      generate_key
     fi
   elif [[ "$key_input" == "-" ]]; then
     if [[ "$BIND_HOST" != 127.0.0.1 ]]; then
@@ -1209,6 +1213,7 @@ else
       echo "新的 API Key 已保存到 macOS 钥匙串。"
     else
       show_keychain_save_warning
+      MANUAL_KEY=1
     fi
   fi
 fi
@@ -1242,8 +1247,13 @@ else
   done
 fi
 
-# A Splash instance can own its serve record/lock while weights are still loading,
-# before its TCP listener exists. Check process identity in addition to the port.
+# Use the same lock and process identity checks as an explicit per-port stop.
+SERVE_LOCK="$HOME/Library/Application Support/Splash/runtime/serve-$PORT.lock"
+if [[ -f "$SERVE_LOCK" ]]; then
+  bash "${BASH_SOURCE[0]}" --stop --port "$PORT"
+fi
+
+# A loading instance may not have opened its TCP listener yet.
 PORT_HAS_SPLASH=$(PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - "$PORT" <<'PY'
 import sys
 import splash_process
@@ -1251,31 +1261,12 @@ import splash_process
 print(int(splash_process.has_port_instance(int(sys.argv[1]))))
 PY
 )
-SERVE_LOCK="$HOME/Library/Application Support/Splash/runtime/serve-$PORT.lock"
 if [[ "$PORT_HAS_SPLASH" == 1 ]] ||
    /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 ||
    { [[ -f "$SERVE_LOCK" ]] && /usr/sbin/lsof -nP "$SERVE_LOCK" >/dev/null 2>&1; }; then
-  echo "检测到端口 $PORT 或对应 Splash 运行记录正在使用，先关闭当前用户运行的 Splash 实例……"
-  if PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
-import splash_process
-
-splash_process.stop_splash()
-PY
-  then
-    :
-  else
-    stop_result=$?
-    echo "关闭 Splash 失败（状态码：$stop_result），取消本次启动。" >&2
-    exit 1
-  fi
-
-  if /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >/dev/null 2>&1 ||
-     { [[ -f "$SERVE_LOCK" ]] && /usr/sbin/lsof -nP "$SERVE_LOCK" >/dev/null 2>&1; }; then
-    echo "Splash 已尝试关闭，但端口 $PORT 或启动锁仍被占用；不会结束非 Splash 程序，取消本次启动：" >&2
-    /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
-    exit 1
-  fi
-  echo "Splash 已关闭，端口 $PORT 已释放，继续启动新模型。"
+  echo "端口 $PORT 或对应启动锁仍被占用，请检查后重试或更换端口。" >&2
+  /usr/sbin/lsof -nP -iTCP:"$PORT" -sTCP:LISTEN >&2 || true
+  exit 1
 fi
 
 # 5) Apply the macOS system GPU wired-memory limit if it differs.
@@ -1350,7 +1341,7 @@ echo "监听：$BIND_HOST:$PORT"
 if [[ "$USE_APP_KEY" -eq 1 ]]; then
   echo "API Key：已启用（Splash.app 钥匙串）"
 elif [[ "$MANUAL_KEY" -eq 1 ]]; then
-  echo "API Key：已启用（本次手动输入）"
+  echo "API Key：已启用（仅本次使用）"
 elif [[ -n "$API_KEY" ]]; then
   echo "API Key：已启用（保存在 macOS 钥匙串）"
 else

@@ -125,7 +125,8 @@ class DraftTests(unittest.TestCase):
         script = (ROOT / "start-splash.sh").read_text()
         point = script.index('python3 "$SCRIPT_DIR/lib/splash_dependencies.py"')
         self.assertLess(point, script.index("# 3) API key:"))
-        self.assertLess(point, script.index("splash_process.stop_splash()"))
+        self.assertLess(point, script.index('--stop --port "$PORT"'))
+        self.assertNotIn("splash_process.stop_splash()", script)
         self.assertNotIn("RadixArk/Qwen4-35B-A3B-Dflash2", script)
         self.assertIn('--draft-model "$DRAFT_DIR"', script)
 
