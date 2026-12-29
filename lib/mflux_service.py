@@ -44,6 +44,18 @@ def executable(name):
     return os.path.abspath(command)
 
 
+def validate_reference(name):
+    if not isinstance(name, str) or not Path(name).is_absolute():
+        raise ValueError("请输入 Mac 上参考图文件的绝对路径。")
+    path = Path(name)
+    if not path.is_file():
+        if path.is_dir():
+            raise ValueError("输入的是文件夹，请指定其中的一张图片，路径要包含文件名。")
+        raise ValueError("找不到参考图文件，请检查路径和文件名。")
+    if path.suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
+        raise ValueError("参考图仅支持 JPG、JPEG、PNG、WebP。")
+
+
 def validate_job(data):
     if not isinstance(data, dict) or set(data) - {"model", "prompt", "images", "width", "height", "seed"}:
         raise ValueError("仅支持 model、prompt、images、width、height 和 seed。")
@@ -62,10 +74,7 @@ def validate_job(data):
     if not isinstance(images, list) or len(images) > limit:
         raise ValueError(f"images 应为路径列表，当前模型最多使用 {limit} 张参考图。")
     for name in images:
-        if not isinstance(name, str) or not Path(name).is_absolute() or not Path(name).is_file():
-            raise ValueError("参考图必须是本机已存在文件的绝对路径。")
-        if Path(name).suffix.lower() not in (".jpg", ".jpeg", ".png", ".webp"):
-            raise ValueError("参考图仅支持 JPG、PNG、WebP。")
+        validate_reference(name)
     width, height = data.get("width", 768), data.get("height", 1024)
     if any(type(n) is not int or n % 32 or not 256 <= n <= 2048 for n in (width, height)):
         raise ValueError("宽高须为 256–2048 之间的 32 的倍数。")

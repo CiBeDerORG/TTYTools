@@ -147,7 +147,13 @@ class ServiceTests(unittest.TestCase):
             return result.stdout
 
         # Two local models precede the external model. Only the latter has a backup.
-        output = menu("2\n3\ny\nnew picture\n\n\n42\n\n3\n1\n\n0\n")
+        # A directory entered by mistake can be corrected to text-to-image in place.
+        folder = self.home / "image"
+        folder.mkdir()
+        output = menu(f"2\n3\ny\nnew picture\n{folder}\n\n\n42\n\n3\n1\n\n0\n")
+        self.assertIn("文件夹", output)
+        self.assertIn("文生图", output)
+        self.assertIn(str(self.home / "AI/outputs/mflux"), output)
         self.assertIn("视觉模型已发布", output)
         self.assertIn("FLUX 3 Image Klein · Q8", output)
         self.assertIn("有任务排队", output)

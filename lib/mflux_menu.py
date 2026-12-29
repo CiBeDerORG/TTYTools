@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import socket
 import subprocess
@@ -205,17 +206,34 @@ def submit():
     submit_job(model)
 
 
+def reference_path(name):
+    # Finder may quote paths or escape spaces. Keep literal filenames intact.
+    if name.startswith(("'", '"')) or ("\\" in name and not Path(name).expanduser().is_file()):
+        try:
+            name, = shlex.split(name)
+        except ValueError as exc:
+            raise ValueError("请每行输入一张参考图的路径，并检查引号。") from exc
+    path = str(Path(name).expanduser())
+    service.validate_reference(path)
+    return path
+
+
 def submit_job(model):
     print("串行出图，每次一张。请先释放其他占用大量统一内存的模型。")
     prompt = input("提示词（回车取消）：").strip()
     if not prompt:
         return
+    print(f"生成的图片自动保存到 {service.OUTPUT_DIR}")
     images = []
     while True:
-        path = input("参考图绝对路径（每行一张，回车结束，留空为文生图）：").strip()
+        hint = "下一张参考图（回车结束）" if images else "参考图文件绝对路径（文生图直接回车）"
+        path = input(f"{hint}：").strip()
         if not path:
             break
-        images.append(str(Path(path).expanduser()))
+        try:
+            images.append(reference_path(path))
+        except (OSError, RuntimeError, ValueError) as exc:
+            print(f"未添加参考图：{exc}")
     size = input("宽x高，32 的倍数 [768x1024]：").strip().lower() or "768x1024"
     width, height = map(int, size.replace("×", "x").split("x"))
     data = {"model": model["id"], "prompt": prompt, "images": images, "width": width, "height": height}

@@ -192,6 +192,7 @@ class MenuTests(unittest.TestCase):
 
     def test_menu_passes_reference_paths_and_seed_without_shell_splitting(self):
         ref = str(self.root / "我的照片 1.png")
+        Path(ref).touch()
         data = {"model": "a", "prompt": "换衣", "width": 768, "height": 1024, "images": [ref], "seed": 0}
         with patch.object(menu, "request", side_effect=[
                 {"models": [{"id": "a", "path": "/model", "label": "A"}]},
@@ -199,6 +200,23 @@ class MenuTests(unittest.TestCase):
                 patch("builtins.input", side_effect=["1", "换衣", ref, "", "", "0"]):
             menu.submit()
             self.assertEqual(request.call_args.args, ("/jobs", data))
+
+    def test_retry_reference_preserves_prompt_and_previous_files(self):
+        first = self.root / "人像 1.JPG"
+        second = self.root / "背景 2.webp"
+        other = self.root / "note.txt"
+        for path in (first, second, other):
+            path.touch()
+        answers = ["换背景", '"~/人像 1.JPG"', "relative.png", str(self.root / "missing.png"),
+                   str(other), str(second).replace(" ", "\\ "), "", "", ""]
+        with patch.dict(menu.os.environ, HOME=str(self.root)), \
+                patch("builtins.input", side_effect=answers), \
+                patch.object(menu, "request", return_value={"id": "123", "output": "/out.png"}) as request:
+            menu.submit_job({"id": "a"})
+        request.assert_called_once_with("/jobs", {"model": "a", "prompt": "换背景", "width": 768,
+                                                 "height": 1024, "images": [str(first), str(second)]})
+        for message in ("绝对路径", "找不到", "WebP"):
+            self.assertIn(message, self.out.getvalue())
 
     def test_only_known_options_are_accepted_and_one_seed_is_used(self):
         model = {"id": "a", "command": "mflux-generate-flux2", "path": "/model", "base": "flux2-klein-9b"}
