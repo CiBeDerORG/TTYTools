@@ -233,7 +233,7 @@ def menu():
         print("  6. 自定义分析目录")
         print("  7. 缓存清除")
         print("  9. 清理废纸篓")
-        print("  0. 返回主菜单")
+        print("  0. 返回系统工具")
         try:
             choice = input("请选择：").strip()
             if choice in ("", "0"):

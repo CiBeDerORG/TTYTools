@@ -289,7 +289,7 @@ ttytools_opt_manage_agents() {
 
   if [ "$TTYTOOLS_OPT_AGENT_COUNT" -eq 0 ]; then
     printf "\n没有发现可管理的第三方 LaunchAgent。\n"
-    printf "新版 macOS 的部分后台项目由「登录项与扩展」管理，可用菜单 3 检查。\n"
+    printf "新版 macOS 的部分后台项目由「登录项与扩展」管理，可在「AI 精简模式」中选择「打开系统登录项设置」检查。\n"
     ttytools_opt_pause
     return
   fi
@@ -730,7 +730,7 @@ ttytools_opt_disable_facetime() {
   ttytools_opt_require_macos || return
 
   if [ -s "$TTYTOOLS_OPT_FACETIME_STATE_FILE" ]; then
-    printf "\nFaceTime 媒体服务已由 TTYTools 管理。请使用主菜单的「恢复所有 TTYTools 修改」恢复后再操作。\n"
+    printf "\nFaceTime 媒体服务已由 TTYTools 管理。请在「AI 精简模式」中选择「恢复所有 TTYTools 修改」后再操作。\n"
     ttytools_opt_pause
     return
   fi
@@ -844,7 +844,7 @@ ttytools_opt_disable_facetime() {
     else
       printf "当前驻留的 AvatarPickerMemojiPicker 已退出（后续可能按需重新启动）。\n"
     fi
-    printf "恢复入口：主菜单 → AI 精简模式 → 恢复所有 TTYTools 修改。\n"
+    printf "恢复入口：主菜单 → 系统工具 → AI 精简模式 → 恢复所有 TTYTools 修改。\n"
   else
     printf "\n无法验证 AVConference 服务已禁用。恢复记录已保留；请检查 launchctl 状态。\n"
   fi
@@ -1109,7 +1109,7 @@ ttytools_opt_restore_all() {
 
 ttytools_optimization_menu() {
   ttytools_opt_require_macos || {
-    ttytools_opt_pause
+    pause "系统工具"
     return
   }
 
@@ -1127,7 +1127,7 @@ ttytools_optimization_menu() {
     printf "  5. 查看内存压力和高内存进程\n"
     printf "  6. 查看当前精简状态\n"
     printf "  7. 恢复所有 TTYTools 修改\n"
-    printf "  0. 返回主菜单\n\n"
+    printf "  0. 返回系统工具\n\n"
 
     local choice
     read -r -p "请选择功能 [0-7]：" choice || return

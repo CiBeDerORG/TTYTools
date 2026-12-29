@@ -46,17 +46,18 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 ## Menu
 
-1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
-2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
-3. **Model management** — **1. Model publishing**, **2. Model downloading**, **3. Model repository**, **4. Splash service management** and **[5. MFLUX service management](#mflux-service-management)**.
-4. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
-5. **Disk space analysis** — inspect internal/external disks, configured model libraries, Splash model cache and custom folders using ncdu with confirmed file deletion.
-9. **Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink; restart the toolbox after a successful update. No forced reset or branch switching.
-0. **Exit**
+- **1. System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
+- **2. Model management** — **1. Model publishing**, **2. Model downloading**, **3. Model repository**, **4. Splash service management** and **[5. MFLUX service management](#mflux-service-management)**.
+- **3. System tools**
+  - **1. AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
+  - **2. GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C. CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
+  - **3. Disk space analysis** — inspect internal/external disks, configured model libraries, Splash model cache and custom folders using ncdu with confirmed file deletion.
+- **9. Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink. Restart the toolbox after a successful update. No forced reset or branch switching.
+- **0. Exit**
 
 ## Disk space analysis
 
-Menu 5 uses [ncdu](https://dev.yorhel.nl/ncdu), with an optional Homebrew installation prompt (`brew install ncdu`). Select the internal data volume, a mounted external disk, the configured internal/external model repository, the Splash model cache, or a custom absolute directory. External model repository analysis reuses the existing volume UUID and mount logic.
+**3. System tools → 3. Disk space analysis** uses [ncdu](https://dev.yorhel.nl/ncdu), with an optional Homebrew installation prompt (`brew install ncdu`). Select the internal data volume, a mounted external disk, the configured internal/external model repository, the Splash model cache, or a custom absolute directory. External model repository analysis reuses the existing volume UUID and mount logic.
 
 Scans use `--ignore-config -x --enable-delete --confirm-delete --disable-shell` so they stay on the selected filesystem, support deletion with confirmation, and cannot spawn a shell. Press `d` to delete a selected file or directory permanently (not via Trash). ncdu does not perform TTYTools model backup or running-process safety checks. Administrator scans also enable deletion with elevated privileges; use caution. When supported by the installed ncdu release, eight scanner threads are enabled. Older releases omit the thread argument. Internal data-volume scans offer optional administrator privileges; macOS Full Disk Access may still be needed. The tool does not request administrative privileges for other directory scans. Press `q` to return to the menu.
 
@@ -100,7 +101,7 @@ After setup, use menu item **7. Test local SMB login** to validate the current a
 
 ## Model downloading (aria2)
 
-Open **3. Model management → 2. Model downloading**. Choose **1. 语言模型下载** for GGUF and MLX language models or **2. 视觉模型下载** for image generation and editing. Both menus offer Hugging Face search (1) and repository URLs or IDs (2). **3. 下载任务管理** lets you pause, resume, retry or cancel downloads. Under **4. aria2 服务管理**, choose **1** to install or start aria2 and **5. 下载配置** to manage the download source, concurrency, rate limit, RPC port and Hugging Face token.
+Open **2. Model management → 2. Model downloading**. Choose **1. 语言模型下载** for GGUF and MLX language models or **2. 视觉模型下载** for image generation and editing. Both menus offer Hugging Face search (1) and repository URLs or IDs (2). **3. 下载任务管理** lets you pause, resume, retry or cancel downloads. Under **4. aria2 服务管理**, choose **1** to install or start aria2 and **5. 下载配置** to manage the download source, concurrency, rate limit, RPC port and Hugging Face token.
 
 Under **2. 视觉模型下载**, recommended models (3) offers complete MFLUX downloads and a guided Omni selection. Custom combinations (4) and shared component management (5) work with individual image components.
 
@@ -130,7 +131,7 @@ Resume or retry under **3. Download tasks**. Image tasks verify the pinned files
 
 ### MFLUX service management
 
-On an Apple Silicon Mac, open **3. 模型管理 → 5. MFLUX 服务管理**. TTYTools runs a local HTTP adapter for the [MFLUX command-line tools](https://github.com/mflux-community/mflux/blob/v.0.25.0/pyproject.toml#L89-L145) at **`http://127.0.0.1:8001`**. Splash keeps its own port and lifecycle. If another process owns 8001, startup reports a conflict and leaves it alone.
+On an Apple Silicon Mac, open **2. 模型管理 → 5. MFLUX 服务管理**. TTYTools runs a local HTTP adapter for the [MFLUX command-line tools](https://github.com/mflux-community/mflux/blob/v.0.25.0/pyproject.toml#L89-L145) at **`http://127.0.0.1:8001`**. Splash keeps its own port and lifecycle. If another process owns 8001, startup reports a conflict and leaves it alone.
 
 1. Choose **5. 安装 / 升级 MFLUX** for an isolated Python 3.13 environment under `~/.local/share/ttytools/mflux`. The menu offers to install `uv` via Homebrew if needed. Existing MFLUX commands on PATH or in `~/.local/bin` also work. Stop the service before upgrading.
 2. Download a [complete model](#complete-mflux-downloads) from **模型下载 → 视觉模型下载 → 推荐模型下载 → 1–5**. The service checks the configured internal library first, then the mounted external repository. With external volumes it verifies the saved volume identity. Incomplete downloads, standalone components and Omni GGUF combinations are excluded.
@@ -161,7 +162,7 @@ Settings and task manifests live in `~/.config/ttytools/aria2/` and service logs
 
 ## GPU fan control
 
-Menu 4 builds a local AppleSMC controller on the Mac and installs an opt-in LaunchDaemon. The normal fan curve is driven only by detected GPU temperature sensors (Tg**), with editable speed percentages at 20, 30, 40, 50, 60, 70, 80, 90 and 100°C. Percentages are mapped from a 1000-RPM baseline to the hardware-detected maximum RPM.
+**3. System tools → 2. GPU fan control** builds a local AppleSMC controller on the Mac and installs an opt-in LaunchDaemon. The normal fan curve is driven only by detected GPU temperature sensors (Tg**), with editable speed percentages at 20, 30, 40, 50, 60, 70, 80, 90 and 100°C. Percentages are mapped from a 1000-RPM baseline to the hardware-detected maximum RPM.
 
 The default curve is 0, 0, 10, 20, 35, 50, 70, 85 and 100 percent. The curve must be non-decreasing as temperature rises. It uses temperature smoothing, hysteresis, a short step-up delay and RPM ramp limiting to reduce oscillation and sudden fan noise.
 
@@ -171,7 +172,7 @@ The service runs independently of the terminal and is enabled at boot only after
 
 ## AI Lite Mode
 
-This is a conservative, reversible system-trimming tool, not a bulk debloater.
+Open **3. System tools → 1. AI Lite Mode** to manage background services and restore saved settings.
 
 - **Third-party LaunchAgents:** scans only `~/Library/LaunchAgents` and `/Library/LaunchAgents`, excludes Apple-owned labels, and lets the user disable one selected item at a time. It uses `launchctl disable` to persist the disabled state and `launchctl bootout` to unload the current instance. TTYTools records the exact label and plist path, then restores with `launchctl enable` and `launchctl bootstrap`.
 - **Siri:** stores the current values of the user-level Siri preferences, then disables the main Siri switch, voice activation, Type to Siri, lock-screen access, and the menu-bar icon. Restore writes the exact previous Boolean values or removes keys that were originally unset. This is a user preference change, not an MDM-enforced restriction; a managed profile can override it. Dictation is not disabled.
@@ -184,7 +185,7 @@ This is a conservative, reversible system-trimming tool, not a bulk debloater.
 
 Do not disable agents for software you rely on, including model runtimes, SSH/network tools, security software, input methods, backup/sync tools, or hardware utilities. Disabling a third-party agent may stop its updater, sync, menu-bar app, or background functionality.
 
-TTYTools does not modify Apple system LaunchDaemons, Siri system daemons, third-party MDM profiles, SIP, FileVault, SSH, networking, GPU drivers, kernel extensions or thermal-management configuration. Fan SMC control is performed only through the explicitly enabled menu 4 feature; pausing, stopping, or losing readable thermal sensors returns control to macOS. The only Apple launch service the AI Lite Mode disables is the per-user AVConference LaunchAgent when the user explicitly chooses full FaceTime disable; its prior launchd enabled/disabled state is recorded and restored. The only configuration profile it creates is its own removable AirDrop restriction profile. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
+TTYTools does not modify Apple system LaunchDaemons, Siri system daemons, third-party MDM profiles, SIP, FileVault, SSH, networking, GPU drivers, kernel extensions or thermal-management configuration. Fan SMC control is performed only when you enable **System tools → GPU fan control**. Pausing, stopping, or losing readable thermal sensors returns control to macOS. The only Apple launch service the AI Lite Mode disables is the per-user AVConference LaunchAgent when the user explicitly chooses full FaceTime disable; its prior launchd enabled/disabled state is recorded and restored. The only configuration profile it creates is its own removable AirDrop restriction profile. It does not promise a fixed RAM saving: the actual benefit depends on which selected agents were resident and how much memory they used.
 
 ## Design principles
 

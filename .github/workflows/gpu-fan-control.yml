@@ -18,9 +18,11 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check shell syntax
         run: |
-          for file in ttytools start-splash.sh lib/gpu-fan-control.sh lib/model-publish.sh tests/test-gpu-fan-control.sh; do
+          for file in ttytools start-splash.sh lib/optimization.sh lib/gpu-fan-control.sh lib/model-publish.sh tests/test-gpu-fan-control.sh; do
             bash -n "$file"
           done
+      - name: Test toolbox menu navigation
+        run: python3 tests/test-main-menu.py
       - name: Check entrypoint symlink resolution
         run: |
           root="$(pwd -P)"
