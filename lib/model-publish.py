@@ -1461,6 +1461,7 @@ def main() -> int:
         print("  3. 模型仓库")
         print("  4. Splash 服务管理")
         print("  5. MFLUX 服务管理")
+        print("  6. ComfyUI 服务管理（纯后台）")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1485,8 +1486,11 @@ def main() -> int:
         elif choice == "5":
             from mflux_menu import mflux_service_menu
             mflux_service_menu()
+        elif choice == "6":
+            from comfy_menu import comfy_service_menu
+            comfy_service_menu()
         else:
-            print("无效选项，请输入 0–5。")
+            print("无效选项，请输入 0–6。")
 
 
 if __name__ == "__main__":

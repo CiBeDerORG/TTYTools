@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 
+import image_engine
 from mflux_models import list_models
 from model_repository import CONFIG_DIR
 
@@ -87,6 +88,14 @@ class JobQueue:
         self.recent = deque(maxlen=12)
         self.process = None
         self.active = None
+        self.slot = None
+        self.demand = None
+
+    def release_slot(self):
+        for handle in (self.demand, self.slot):
+            if handle is not None:
+                handle.close()
+        self.slot = self.demand = None
 
     def submit(self, data):
         if len(self.waiting) >= MAX_WAITING:
@@ -102,7 +111,8 @@ class JobQueue:
     def status(self):
         jobs = [self.active] if self.active else []
         jobs.extend(job for job, _ in self.waiting)
-        return {"pid": os.getpid(), "jobs": jobs + list(self.recent)}
+        return {"pid": os.getpid(), "jobs": jobs + list(self.recent),
+                "waiting_for": "ComfyUI" if self.demand is not None else None}
 
     def finish(self, error=None):
         self.active["state"] = "failed" if error else "done"
@@ -126,7 +136,20 @@ class JobQueue:
                 error = str(exc)
             self.finish(error)
         if not self.waiting:
+            self.release_slot()
             return
+        # Keep the slot across a batch. While blocked, continue serving /status and
+        # /stop. The ComfyUI supervisor sees demand and drains before handing over.
+        if self.slot is None:
+            self.slot = image_engine.try_lock(image_engine.SLOT)
+            if self.slot is None:
+                if self.demand is None:
+                    self.demand = image_engine.try_lock(image_engine.MFLUX_WAITING)
+                    log("等待 ComfyUI 完成任务并退出。")
+                return
+            if self.demand is not None:
+                self.demand.close()
+                self.demand = None
         self.active, data = self.waiting.popleft()
         try:
             # An external disk or a reference file may have disappeared while waiting.
@@ -138,6 +161,7 @@ class JobQueue:
                 stream.write(data["prompt"].encode("utf-8"))
                 stream.seek(0)
                 self.process = subprocess.Popen(args, stdin=stream, cwd=OUTPUT_DIR,
+                                                pass_fds=(self.slot.fileno(),),
                                                 env=dict(os.environ, PYTHONUTF8="1", HF_HUB_OFFLINE="1"))
         except (OSError, ValueError, RuntimeError) as exc:
             if self.process is not None:
@@ -156,6 +180,7 @@ class JobQueue:
                 self.process.kill()
                 self.process.wait()
         self.waiting.clear()
+        self.release_slot()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -211,7 +236,7 @@ def serve(port=PORT):
     with HTTPServer((HOST, port), Handler) as server:
         TOKEN_FILE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(fd, "wb") as token:
+        with os.fdopen(fd, "wb") as token, image_engine.exclusive(image_engine.MFLUX_CAPABLE):
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.fchmod(fd, 0o600)
             server.token = secrets.token_hex(32).encode("ascii")

@@ -47,7 +47,7 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 ## Menu
 
 - **1. System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
-- **2. Model management** — **1. Model publishing**, **2. Model downloading**, **3. Model repository**, **4. Splash service management** and **[5. MFLUX service management](#mflux-service-management)**.
+- **2. Model management** — **1. Model publishing**, **2. Model downloading**, **3. Model repository**, **4. Splash service management**, **[5. MFLUX service management](#mflux-service-management)** and **[6. Headless ComfyUI](#headless-comfyui)**.
 - **3. System tools**
   - **1. AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
   - **2. GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C. CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
@@ -153,6 +153,25 @@ curl -sS -H "$auth" -H 'Content-Type: application/json' \
   -d '{"model":"flux-3-image-klein-mflux-q8","prompt":"A lighthouse at dusk","seed":42}' "$api/jobs"
 curl -sS -H "$auth" "$api/status"
 ```
+
+### Headless ComfyUI
+
+Open **2. 模型管理 → 6. ComfyUI 服务管理（纯后台）** from a Mac terminal or an SSH session. The managed server listens only on **http://127.0.0.1:8188**. It runs the [official ComfyUI source release](https://github.com/Comfy-Org/ComfyUI/releases/latest) in a detached session with `--disable-auto-launch` and `--cache-none`. No desktop app, browser or remote desktop session is required.
+
+1. Choose **5. 安装 / 升级**. This installs the latest official stable tag and a separate uv Python 3.12 environment in `~/.local/share/ttytools/comfyui/`. Stop ComfyUI before upgrading. Model weights and custom nodes are separate downloads.
+2. Choose **1. 启动** and **3. 查看运行状态**. The first start can take time. **4** follows `~/Library/Logs/TTYTools/comfyui.log`. Ctrl+C stops following the log. **2** stops the managed process and **7** restarts it after confirmation. The service does not start on reboot.
+3. Put reference files under `~/AI/inputs/comfyui/`. Choose **6. 提交工作流** and enter the path of a trusted API-format JSON on the Mac. **8** shows the queue and the last ten results while the server is running. Saved images remain under `~/AI/outputs/comfyui/` after shutdown. To verify this without a model, put a PNG named `test.png` in the input folder and submit a file containing the graph below.
+
+```json
+{
+  "1": {"class_type": "LoadImage", "inputs": {"image": "test.png"}},
+  "2": {"class_type": "SaveImage", "inputs": {"images": ["1", 0], "filename_prefix": "ttytools-test"}}
+}
+```
+
+The native [ComfyUI API](https://docs.comfy.org/development/comfyui-server/comms_routes) accepts API graphs at `POST /prompt`. Its format differs from the canvas JSON included with Omni. You can export a compatible graph on another machine with **Export (API)**. Match the loader, weights and input filenames to your Mac. At startup TTYTools adds the shared `Image/` model directories from configured libraries, including verified mounted external disks. Restart after changing libraries. GGUF workflows require an appropriate loader. The installer does not add third-party plugins.
+
+**Serial execution with MFLUX** — If an older MFLUX service is already running when you update TTYTools, finish its jobs and restart it once from **模型管理 → 5 → 7**. The lightweight MFLUX API on port 8001 can stay up. ComfyUI waits for the current MFLUX batch before launching. If MFLUX receives a job while ComfyUI is running, the job stays queued. ComfyUI finishes its queue and exits after two seconds of confirmed idle time. Only then can MFLUX run. If the queue cannot be read, the service keeps waiting. Start ComfyUI again when needed. Native API clients should finish submitting their batch before switching engines. The shared lock covers TTYTools services for the same user. Separately started servers and Splash are outside this lock.
 
 ### GGUF and MLX language models
 

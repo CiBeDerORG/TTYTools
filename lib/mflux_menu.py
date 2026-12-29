@@ -135,6 +135,8 @@ def status():
         return
     result = request("/status")
     print(f"MFLUX 运行中 · PID {result['pid']} · {ADDRESS}")
+    if result.get("waiting_for"):
+        print("正在等待 ComfyUI 队列完成，进程退出后将自动继续。")
     print(f"日志：{service.LOG_FILE}\n输出：{service.OUTPUT_DIR}")
     if not result["jobs"]:
         print("暂无任务。")

@@ -80,9 +80,9 @@ jobs:
           for test in tests/test-image-*.py; do
             python3 "$test"
           done
-      - name: Test MFLUX service and serial image jobs
+      - name: Test MFLUX, headless ComfyUI and serial image jobs
         run: |
-          for test in tests/test-mflux-*.py; do
+          for test in tests/test-mflux-*.py tests/test-comfy-*.py; do
             python3 "$test"
           done
       - name: Test disk analysis helpers
