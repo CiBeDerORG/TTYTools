@@ -13,15 +13,7 @@ import model_download_hf as hf
 import model_download_queue as queue
 import model_repository as common
 import splash_dependencies as dependencies
-
-IMAGE_MODELS = (
-    ("FLUX.2 Klein 4B", "flux2-klein-4b", "q8"),
-    ("FLUX.2 Klein 9B", "flux2-klein-9b", "q6"),
-    ("FLUX 3 Image Klein", "flux-3-image-klein", "q8"),
-    ("Qwen-Image 2.1", "qwen-image-2-1", "q6"),
-    ("Qwen-Image 2.1 Turbo", "qwen-image-2-1-turbo", "q6"),
-)
-IMAGE_PRECISIONS = ("q3", "q4", "q5", "q6", "q8", "bf16")
+from mflux_models import IMAGE_MODELS, IMAGE_PRECISIONS
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
           "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "模型文件校验中", "aria_verifying": "aria2 哈希校验中", "finalizing": "等待 aria2 完成确认 / 收尾", "importing": "模型入库中", "complete": "已完成",

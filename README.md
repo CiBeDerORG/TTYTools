@@ -48,7 +48,7 @@ Background logs are stored in `~/Library/Logs/TTYTools/splash-<port>.log`. Use `
 
 1. **System monitor** — opens macmon's live terminal monitor for memory, CPU/GPU activity, CPU/GPU temperatures, and fan RPM.
 2. **AI Lite Mode** — manage third-party LaunchAgents, group Siri/AirDrop/FaceTime/iCloud controls in one Apple Services submenu, fully disable FaceTime media services, stop Spotlight indexing on a selected external model volume, inspect memory pressure, and restore TTYTools-managed changes.
-3. **Model management** — four submenus: **1. Model publishing** (publish/uninstall); **2. Model downloading** (Hugging Face, aria2 tasks/config/service); **3. Model repository** (list, integrity, paths, SMB); **4. Splash service management** (start, stop, status, logs, upgrade, cache cleanup).
+3. **Model management** — **1. Model publishing**, **2. Model downloading**, **3. Model repository**, **4. Splash service management** and **[5. MFLUX service management](#mflux-service-management)**.
 4. **GPU fan control** — run a background GPU-temperature fan curve with nine editable points from 20°C to 100°C; CPU/GPU thermal sensors remain active as an independent emergency full-speed override.
 5. **Disk space analysis** — inspect internal/external disks, configured model libraries, Splash model cache and custom folders using ncdu with confirmed file deletion.
 9. **Update toolbox** — fast-forward `main` from `origin` in the real installation directory, including when launched through a symlink; restart the toolbox after a successful update. No forced reset or branch switching.
@@ -127,6 +127,27 @@ Use **8 → 3 → 1–5** from the download menu. Select a model and a precision
 Search and direct repository URLs also recognize compatible multi-component Safetensors pipelines. A single task preserves component paths such as `transformer/0.safetensors` and `vae/0.safetensors`, along with the text encoder, tokenizer, configuration and shard indexes. Remote scripts, pickle weights and sample images are skipped. The displayed size measures files on disk. Memory requirements depend on the inference engine and image settings.
 
 Resume or retry under **3. Download tasks**. Image tasks verify the pinned files and indexes before moving the complete directory into `<external-repository>/<author>/<model>/IMAGE-Q8/` (or the detected precision, with `IMAGE` for unspecified precision). An already verified copy is reused. A conflicting or incomplete final directory is left untouched for manual review. Repository management can list, check and copy these models. The Splash launch menu skips them and their text encoders. Image generation requires a separate compatible engine. GGUF vision projectors (`mmproj`) remain available via the primary model's download options.
+
+### MFLUX service management
+
+On an Apple Silicon Mac, open **3. 模型管理 → 5. MFLUX 服务管理**. TTYTools runs a local HTTP adapter for the [MFLUX command-line tools](https://github.com/mflux-community/mflux/blob/v.0.25.0/pyproject.toml#L89-L145) at **`http://127.0.0.1:8001`**. Splash keeps its own port and lifecycle. If another process owns 8001, startup reports a conflict and leaves it alone.
+
+1. Choose **5. 安装 / 升级 MFLUX** for an isolated Python 3.13 environment under `~/.local/share/ttytools/mflux`. The menu offers to install `uv` via Homebrew if needed. Existing MFLUX commands on PATH or in `~/.local/bin` also work. Stop the service before upgrading.
+2. Download a [complete model](#complete-mflux-downloads) from **模型下载 → 视觉模型下载 → 推荐模型下载 → 1–5**. The service checks the configured internal library first, then the mounted external repository. With external volumes it verifies the saved volume identity. Incomplete downloads, standalone components and Omni GGUF combinations are excluded.
+3. Choose **1. 启动 MFLUX**, then **6. 提交任务**. Enter a prompt and optionally one absolute reference image path per line. An empty list selects text-to-image. Default size is 768×1024. Each task uses one seed and `--low-ram`. The adapter runs the CLI offline with a local model path and waits for the process to exit before starting the next job. Release other memory-intensive models yourself before running large jobs. One job can still exceed available memory.
+4. **3. 查看运行状态 / 任务结果** lists the current job, up to eight waiting jobs and the last twelve results. PNG files are saved under `~/AI/outputs/mflux/`. **4. 实时查看日志** follows `~/Library/Logs/TTYTools/mflux.log`. Ctrl+C ends the log view.
+5. **2. 停止 MFLUX** and **7. 重启 MFLUX** ask for confirmation before interrupting inference and dropping waiting jobs. The queue is in memory. Existing output files are retained. Closing the menu leaves the service running. It does not start automatically after a reboot.
+
+For scripts, send a bearer token from `~/.config/ttytools/mflux/token` (mode 0600, renewed each start). This is a TTYTools API. `GET /models` lists usable IDs, `POST /jobs` returns HTTP 202 and a job ID, and `GET /status` lists jobs with their state and output path. `POST /stop` immediately requests shutdown. Use the exact ID returned by `/models`. Optional job fields are `images` (local file paths), `seed`, `width` and `height` (multiples of 32 from 256 through 2048).
+
+```bash
+api=http://127.0.0.1:8001
+auth="Authorization: Bearer $(cat "$HOME/.config/ttytools/mflux/token")"
+curl -sS -H "$auth" "$api/models"
+curl -sS -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"model":"flux-3-image-klein-mflux-q8","prompt":"A lighthouse at dusk","seed":42}' "$api/jobs"
+curl -sS -H "$auth" "$api/status"
+```
 
 ### GGUF and MLX language models
 

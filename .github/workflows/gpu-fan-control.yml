@@ -78,6 +78,11 @@ jobs:
           for test in tests/test-image-*.py; do
             python3 "$test"
           done
+      - name: Test MFLUX service and serial image jobs
+        run: |
+          for test in tests/test-mflux-*.py; do
+            python3 "$test"
+          done
       - name: Test disk analysis helpers
         run: |
           python3 -m py_compile lib/disk-analysis.py tests/test-disk-analysis.py

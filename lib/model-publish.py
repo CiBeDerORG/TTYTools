@@ -1460,6 +1460,7 @@ def main() -> int:
         print("  2. 模型下载（aria2）")
         print("  3. 模型仓库")
         print("  4. Splash 服务管理")
+        print("  5. MFLUX 服务管理")
         print("  0. 返回主菜单")
         choice = input("请选择：").strip()
         if choice == "0":
@@ -1481,8 +1482,11 @@ def main() -> int:
             repository_menu()
         elif choice == "4":
             splash_service_menu(launcher)
+        elif choice == "5":
+            from mflux_menu import mflux_service_menu
+            mflux_service_menu()
         else:
-            print("无效选项，请输入 0–4。")
+            print("无效选项，请输入 0–5。")
 
 
 if __name__ == "__main__":
