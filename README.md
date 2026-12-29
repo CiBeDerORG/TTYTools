@@ -166,6 +166,19 @@ curl -sS -H "$auth" -H 'Content-Type: application/json' \
 curl -sS -H "$auth" "$api/status"
 ```
 
+### DeepSeek Harness (DSH) on another computer
+
+The management API above stays on the Mac. To [add a custom model provider in DSH](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/guide/providers.md), enable a separate listener on the Mac’s private IPv4 address. Any device that can reach that address can list models and submit jobs with the correct API key. There is no client IP allowlist. HTTP carries the key, messages and images without encryption. Use a trusted LAN and keep port 8001 off the public internet.
+
+1. Update TTYTools with **9. 更新工具箱**. If MFLUX is running an older version, wait for all jobs to finish and use **2. 模型管理 → 5. MFLUX 服务管理 → 7. 重启 MFLUX** once.
+2. Under **MFLUX 服务管理 → 8. DSH 局域网接入 → 1**, confirm the Mac’s LAN address and enable access. Enter a dedicated API key at the hidden prompt. On first use, pressing Enter generates a random key and displays it once. Use a different key from Splash and the local management token.
+3. In DSH, choose **自定义模型 API** and **OpenAI Chat Completions**. Use a provider ID such as `flux`, the displayed URL (`http://<Mac-IP>:8001/v1`) and the same key. Click **获取可用模型**, select a complete model such as `flux-3-image-klein-mflux-q8` and save. If the list is empty, check the download state and the mounted model repository.
+4. Select that model in a new chat and send **画图：黄昏海边的灯塔**. The reply links to a progress page that refreshes until the PNG is ready. Anyone with that private link and network access can view that single result for up to one hour without entering the key again. Keep it private. Rotating the key, disabling access or restarting MFLUX invalidates the link. The PNG stays in `~/AI/outputs/mflux/`.
+
+The adapter implements model discovery and text-to-image submission via `/v1/models` and `/v1/chat/completions` (also accepted without `/v1`). It sends only the latest explicit `画图：` or `/draw ` command to the serial queue. Ordinary messages return usage help. Keep a language model as your usual chat and auxiliary model. For reference image editing, use MFLUX menu option **6** on the Mac.
+
+The listener is off by default. TTYTools saves the Mac’s address and a salted key verifier in `~/.config/ttytools/mflux/dsh.json` (mode 0600). The setting survives service restarts. Use **8 → 1** to change the key or press Enter to keep it, **8 → 2** to see connection instructions and **8 → 3** to disable access and revoke the key. If the Mac’s address changes, disable and re-enable access. The DSH key cannot call the private management endpoints.
+
 ### Headless ComfyUI
 
 Open **2. 模型管理 → 6. ComfyUI 服务管理（纯后台）** from a Mac terminal or an SSH session. The managed server listens only on **http://127.0.0.1:8188**. It runs the [official ComfyUI source release](https://github.com/Comfy-Org/ComfyUI/releases/latest) in a detached session with `--disable-auto-launch` and `--cache-none`. No desktop app, browser or remote desktop session is required.

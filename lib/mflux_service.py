@@ -16,6 +16,7 @@ import tempfile
 import time
 
 import image_engine
+import mflux_dsh
 from mflux_models import list_models
 from model_repository import CONFIG_DIR
 
@@ -204,17 +205,21 @@ class Handler(BaseHTTPRequestHandler):
         if not secrets.compare_digest(auth, b"Bearer " + self.server.token):
             return self.reply(401, {"error": "需要 MFLUX 服务令牌。"})
         if self.command == "GET" and self.path == "/status":
-            return self.reply(200, self.server.jobs.status())
+            return self.reply(200, {**self.server.jobs.status(), **self.server.dsh.status()})
+        if self.command == "GET" and self.path == "/dsh":
+            return self.reply(200, self.server.dsh.info())
         if self.command == "GET" and self.path == "/models":
             return self.reply(200, {"models": list_models()})
         if self.command == "POST" and self.path == "/stop":
             self.server.stopping = True
             return self.reply(200, {"stopping": True})
-        if self.command == "POST" and self.path == "/jobs":
+        if self.command == "POST" and self.path in ("/jobs", "/dsh"):
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 65536 or "Transfer-Encoding" in self.headers:
                 return self.reply(413, {"error": "请提交不超过 64 KiB 的 JSON。"})
             data = json.loads(self.rfile.read(length).decode("utf-8"))
+            if self.path == "/dsh":
+                return self.reply(200, self.server.dsh.configure(data))
             return self.reply(202, self.server.jobs.submit(data))
         self.reply(404, {"error": "未知接口。"})
 
@@ -244,6 +249,7 @@ def serve(port=PORT):
             token.write(server.token)
             token.flush()
             server.jobs = JobQueue()
+            server.dsh = mflux_dsh.Bridge(server.server_port)
             server.stopping = False
             server.timeout = 0.2
 
@@ -257,8 +263,10 @@ def serve(port=PORT):
                 while not server.stopping:
                     server.handle_request()
                     if not server.stopping:
+                        server.dsh.tick(server.jobs)
                         server.jobs.tick()
             finally:
+                server.dsh.close()
                 server.jobs.stop()
                 TOKEN_FILE.unlink(missing_ok=True)
                 log("MFLUX 本地服务已停止。")

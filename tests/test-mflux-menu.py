@@ -5,7 +5,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 LIB = Path(__file__).resolve().parents[1] / "lib"
 sys.path.insert(0, str(LIB))
@@ -53,6 +53,100 @@ class MenuTests(unittest.TestCase):
             menu.restart()
             request.assert_called_once_with("/status")
             start.assert_not_called()
+
+    def test_dsh_enable_uses_only_ssh_host_and_shows_generated_key_once(self):
+        config = {"host": "192.168.1.7"}
+        generated = "generated-key-for-first-launch-abcdefghijk"
+        with patch.dict(menu.os.environ, SSH_CONNECTION="192.168.1.8 54321 192.168.1.7 22"), \
+                patch.object(menu, "start") as start, \
+                patch.object(menu.getpass, "getpass", return_value=""), \
+                patch.object(menu.secrets, "token_urlsafe", return_value=generated) as generate, \
+                patch.object(menu, "request", side_effect=[{"dsh": None}, config, {"dsh": config}, config]) as api, \
+                patch("builtins.input", side_effect=["8", "1", "", "Y", "2", "0", "0"]):
+            menu.mflux_service_menu()
+        start.assert_called_once_with()
+        generate.assert_called_once_with(32)
+        self.assertEqual(api.call_args_list, [call("/status"), call("/dsh", dict(config, key=generated)),
+                                              call("/status"), call("/dsh")])
+        self.assertNotIn("192.168.1.8", self.out.getvalue())
+        self.assertEqual(self.out.getvalue().count(generated), 1)
+        for text in ("8. DSH 局域网接入", "HTTP 明文", "OpenAI Chat Completions",
+                     "http://192.168.1.7:8001/v1", "画图：", "请勿外传"):
+            self.assertIn(text, self.out.getvalue())
+
+    def test_dsh_manual_key_hidden_on_recovery_and_cancel_does_not_prompt_for_key(self):
+        config = {"host": "10.0.0.2"}
+        key = "manual-api-key-never-print"
+        state = {"dsh": None, "dsh_error": "地址已更改"}
+        with patch.dict(menu.os.environ, SSH_CONNECTION="::1 54321 ::1 22"), \
+                patch.object(menu, "start"), \
+                patch.object(menu.getpass, "getpass", return_value=key) as prompt, \
+                patch.object(menu, "request", side_effect=[state, state, config]) as api, \
+                patch("builtins.input", side_effect=["1", "10.0.0.2", "", "1", "10.0.0.2", "y", "0"]):
+            menu.dsh_menu()
+        prompt.assert_called_once()
+        self.assertEqual(api.call_args_list, [call("/status"), call("/status"), call("/dsh", dict(config, key=key))])
+        self.assertIn("地址已更改", self.out.getvalue())
+        self.assertNotIn(key, self.out.getvalue())
+
+    def test_dsh_no_echo_fallback_or_key_on_failure(self):
+        config = {"host": "10.0.0.2"}
+        with patch.object(menu, "request") as api, \
+                patch.object(menu.getpass, "getpass", side_effect=menu.getpass.GetPassWarning):
+            with self.assertRaisesRegex(RuntimeError, "隐藏密钥"):
+                menu.configure_dsh(config)
+            api.assert_not_called()
+        with patch.object(menu, "dsh_host", return_value=config["host"]), \
+                patch.object(menu, "request", side_effect=RuntimeError("连接失败")), \
+                patch.object(menu.getpass, "getpass", return_value=""), \
+                patch.object(menu.secrets, "token_urlsafe", return_value="failed-generated-key"):
+            with self.assertRaisesRegex(RuntimeError, "连接失败"):
+                menu.configure_dsh(None)
+            self.assertNotIn("failed-generated-key", self.out.getvalue())
+
+    def test_dsh_old_service_requires_manual_restart(self):
+        with patch.object(menu, "start"), patch.object(menu, "request", return_value={"jobs": []}) as api, \
+                patch("builtins.input", side_effect=["1"]):
+            menu.dsh_menu()
+        api.assert_called_once_with("/status")
+        self.assertIn("7. 重启 MFLUX", self.out.getvalue())
+
+    def test_dsh_rejects_wildcard_binding_and_returns_to_service_menu(self):
+        with patch.object(menu, "start"), patch.object(menu, "request", return_value={"dsh": None}) as api, \
+                patch("builtins.input", side_effect=["8", "1", "0.0.0.0", "0"]):
+            menu.mflux_service_menu()
+        api.assert_called_once_with("/status")
+        self.assertIn("MFLUX 操作失败", self.out.getvalue())
+
+    def test_disable_saved_dsh_without_restarting_a_stopped_service(self):
+        config = self.root / "dsh.json"
+        config.write_text("{}")
+        with patch.object(menu, "current_token", return_value=None), patch.object(menu, "start") as start, \
+                patch.object(menu, "request") as api, patch("mflux_dsh.CONFIG", config), \
+                patch("image_engine.MFLUX_CAPABLE", self.root / "serial.lock"), \
+                patch("builtins.input", side_effect=["3", "n", "3", "y", "0"]):
+            menu.dsh_menu()
+        start.assert_not_called()
+        api.assert_not_called()
+        self.assertFalse(config.exists())
+
+    def test_dsh_preserve_or_rotate_hidden_key_and_revoke_requires_confirmation(self):
+        config = {"host": "10.0.0.2"}
+        new = "rotate-key-without-echo"
+        state = {"pid": 23, "jobs": [], "dsh": config}
+        with patch.object(menu, "current_token", return_value="admin-secret"), patch.object(menu, "start"), \
+                patch.object(menu.getpass, "getpass", side_effect=["", new]), \
+                patch.object(menu, "request", side_effect=[state, state, state, config, state, state, {}]) as api, \
+                patch("builtins.input", side_effect=["1", "1", "3", "n", "3", "y", "0"]):
+            menu.status()
+            menu.dsh_menu()
+        self.assertEqual(api.call_args_list, [call("/status"), call("/status"), call("/status"),
+                                              call("/dsh", dict(config, key=new)),
+                                              call("/status"), call("/status"), call("/dsh", {"enabled": False})])
+        self.assertNotIn("admin-secret", self.out.getvalue())
+        self.assertNotIn(new, self.out.getvalue())
+        self.assertIn("已沿用原密钥", self.out.getvalue())
+        self.assertIn("原密钥已作废", self.out.getvalue())
 
     def test_publication_rejects_external_fallback_for_the_same_model_id(self):
         local = self.root / "model" / "IMAGE-Q8"

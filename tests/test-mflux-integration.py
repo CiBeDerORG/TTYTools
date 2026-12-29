@@ -72,7 +72,8 @@ class ServiceTests(unittest.TestCase):
         with socket.socket() as sock:
             sock.bind(("127.0.0.1", 0))
             self.port = sock.getsockname()[1]
-        self.command = [sys.executable, "-c", f"import mflux_service as s; s.serve({self.port})"]
+        setup = getattr(self, "service_setup", "")
+        self.command = [sys.executable, "-c", f"import mflux_service as s; {setup}s.serve({self.port})"]
         self.server = subprocess.Popen(self.command, cwd=LIB, env=self.env)
         self.addCleanup(self.shutdown)
         self.token = self.wait_for(lambda: self.token_file.exists() and self.token_file.read_text().strip())

@@ -2,15 +2,18 @@
 from __future__ import annotations
 
 import fcntl
+import getpass
 import http.client
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import socket
 import subprocess
 import sys
 import time
+import warnings
 
 import mflux_service as service
 
@@ -137,6 +140,11 @@ def status():
         return
     result = request("/status")
     print(f"MFLUX 运行中 · PID {result['pid']} · {ADDRESS}")
+    if result.get("dsh"):
+        config = result["dsh"]
+        print(f"DSH 已启用：http://{config['host']}:{service.PORT}/v1 · 需要 API 密钥")
+    elif result.get("dsh_error"):
+        print(result["dsh_error"])
     if result.get("waiting_for"):
         print("正在等待 ComfyUI 队列完成，进程退出后将自动继续。")
     print(f"日志：{service.LOG_FILE}\n输出：{service.OUTPUT_DIR}")
@@ -172,6 +180,7 @@ def publish(folder: Path):
     if model is None:
         raise RuntimeError(f"MFLUX 未识别所选内置模型，请检查模型目录：{folder}")
     print(f"视觉模型已发布：{model['label']}\n模型 ID：{model_id}\n模型目录：{folder}")
+    print("在其他电脑上使用 DSH，请前往「MFLUX 服务管理 → 8. DSH 局域网接入」。")
     if input("立即使用此模型提交出图任务？[y/N]：").strip().lower() in ("y", "yes"):
         try:
             submit_job(model)
@@ -230,8 +239,112 @@ def restart():
         start()
 
 
+def dsh_host():
+    from mflux_dsh import validate_host
+
+    ssh = os.environ.get("SSH_CONNECTION", "").split()
+    host = ""
+    if len(ssh) == 4:
+        try:
+            validate_host(ssh[2])
+            host = ssh[2]
+        except ValueError:
+            pass  # A tunnel or IPv6 SSH session has no usable LAN defaults.
+    print("请核对 Mac 的局域网 IPv4 地址，输入 0 取消。")
+    host = input(f"Mac 地址 [{host}]：" if host else "Mac 地址：").strip() or host
+    if host == "0":
+        return
+    validate_host(host)
+    print(f"将在 {host}:{service.PORT} 提供文生图服务，任何持有 API 密钥的设备均可访问。")
+    print("HTTP 明文传输密钥、提示词和图片，仅限可信局域网。重启 MFLUX 后保留启用设置。")
+    if input("确认启用 DSH 局域网接入？[y/N]：").strip().lower() in ("y", "yes"):
+        return host
+
+
+def configure_dsh(existing):
+    from mflux_dsh import validate_key
+
+    host = existing["host"] if existing else dsh_host()
+    if not host:
+        print("已取消启用。")
+        return
+    if existing:
+        print(f"DSH 已在 {host}:{service.PORT} 启用，更换密钥会立即作废原密钥和临时链接。")
+    prompt = "新 API 密钥（隐藏输入，回车沿用原密钥）：" if existing else "API 密钥（隐藏输入，回车自动生成）："
+    with warnings.catch_warnings():
+        # Never fall back to echoed stdin when a terminal cannot hide the key.
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            entered = getpass.getpass(prompt)
+        except getpass.GetPassWarning as exc:
+            raise RuntimeError("无法隐藏密钥输入，请在交互式终端中重试。") from exc
+    if existing and not entered:
+        print("已沿用原密钥。")
+        return existing
+    key = entered or secrets.token_urlsafe(32)
+    validate_key(key)
+    config = request("/dsh", {"host": host, "key": key})
+    if config and not entered:
+        print(f"自动生成的 API 密钥（仅显示一次，请妥善保存）：{key}")
+    elif config:
+        print("API 密钥已保存，请在 DSH 中填写相同的密钥。")
+    return config
+
+
+def dsh_menu():
+    while True:
+        print("\n========== DSH 局域网接入 ==========")
+        print("  1. 启用局域网接入或更换 API 密钥")
+        print("  2. 查看 API 地址和用法")
+        print("  3. 关闭接入并作废密钥")
+        print("  0. 返回")
+        choice = input("请选择：").strip()
+        if choice == "0":
+            return
+        if choice not in ("1", "2", "3"):
+            print("无效选项，请输入 0–3。")
+            continue
+        if choice == "1":
+            start()
+        elif choice == "3" and not current_token():
+            # Revocation must not require briefly re-opening an old LAN listener.
+            import image_engine
+            import mflux_dsh
+            if input("确认清除已保存的 DSH 接入设置并作废密钥？[y/N]：").strip().lower() in ("y", "yes"):
+                with image_engine.exclusive(image_engine.MFLUX_CAPABLE):
+                    mflux_dsh.CONFIG.unlink(missing_ok=True)
+                print("DSH 接入已关闭，原密钥已作废。")
+            continue
+        state = request("/status")
+        if "dsh" not in state:
+            print("当前运行的是旧版服务，请等队列中的任务结束后，选择「7. 重启 MFLUX」再试。")
+            return
+        if state.get("dsh_error"):
+            print(state["dsh_error"])
+        if choice == "1":
+            config = configure_dsh(state["dsh"])
+            if not config:
+                continue
+        elif choice == "2":
+            config = request("/dsh")
+        else:
+            if input("确认关闭 DSH 接入并作废密钥？[y/N]：").strip().lower() in ("y", "yes"):
+                request("/dsh", {"enabled": False})
+                print("DSH 接入已关闭，原密钥已作废。")
+            continue
+        if not config:
+            print("DSH 尚未启用，请先选择 1。")
+            continue
+        print("DSH 自定义模型 API")
+        print(f"API 协议：OpenAI Chat Completions\nAPI 地址：http://{config['host']}:{service.PORT}/v1")
+        print("密钥无法查看，忘记后请选择 1 更换。修改 Mac 地址请先选择 3 关闭接入。")
+        print("在 DSH 点击「获取可用模型」，选择并保存模型。发送「画图：黄昏海边的灯塔」试用。")
+        print("请勿外传进度和图片链接。临时链接有效期 1 小时，关闭接入或重启服务后失效。")
+
+
 def mflux_service_menu():
-    actions = {"1": start, "2": stop, "3": status, "4": follow_logs, "5": install, "6": submit, "7": restart}
+    actions = {"1": start, "2": stop, "3": status, "4": follow_logs, "5": install, "6": submit,
+               "7": restart, "8": dsh_menu}
     while True:
         print("\n========== MFLUX 服务管理 ==========")
         print(f"本机地址：{ADDRESS} · 串行推理")
@@ -242,13 +355,14 @@ def mflux_service_menu():
         print("  5. 安装 / 升级 MFLUX")
         print("  6. 提交任务（文生图 / 参考图编辑）")
         print("  7. 重启 MFLUX")
+        print("  8. DSH 局域网接入")
         print("  0. 返回")
         try:
             choice = input("请选择：").strip()
             if choice == "0":
                 return
             if choice not in actions:
-                print("无效选项，请输入 0–7。")
+                print("无效选项，请输入 0–8。")
                 continue
             actions[choice]()
         except EOFError:
