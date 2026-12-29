@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""TTYTools model publishing and Splash model-repository manager."""
+"""TTYTools model publishing and repository management for Splash and MFLUX."""
 
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 from typing import Any, Iterable
 
+import mflux_models
 import model_repository as common
 import splash_process
 import splash_dependencies as dependencies
@@ -734,7 +735,7 @@ def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bo
             if destination.exists():
                 if not overwrite and is_loaded(source, destination):
                     return destination
-                if not overwrite or process_uses_path(destination):
+                if not overwrite or model_in_use(destination):
                     print("内置模型正在使用或未确认覆盖：" + str(destination))
                     return None
             if not valid_quantization(source):
@@ -785,8 +786,8 @@ def copy_quantization(source: Path, repository: Path, local: Path, overwrite: bo
             if destination.resolve() != destination:
                 raise RuntimeError("目标目录路径发生变化")
             if overwrite and destination.exists():
-                if process_uses_path(destination):
-                    raise RuntimeError("模型正在使用，停止 Splash 后再覆盖")
+                if model_in_use(destination):
+                    raise RuntimeError("模型正在使用，结束相关任务或停止对应服务后再覆盖")
                 try:
                     os.rename(destination, backup)
                     os.rename(staging, destination)
@@ -816,7 +817,7 @@ def complete_quantization(source: Path, repository: Path, local: Path) -> Path |
     validate_distinct_roots(local, repository)
     if len(relative.parts) != 3 or source.resolve() != source or destination.resolve() != destination:
         raise ValueError("量化目录路径异常")
-    if not (valid_quantization(source) or visual_only_quantization(source)) or not destination.is_dir() or process_uses_path(destination):
+    if not (valid_quantization(source) or visual_only_quantization(source)) or not destination.is_dir() or model_in_use(destination):
         raise ValueError("源模型不完整、目标目录不存在或模型正在使用")
     expected = file_manifest(source)
     actual = file_manifest(destination)
@@ -860,7 +861,7 @@ def complete_quantization(source: Path, repository: Path, local: Path) -> Path |
                 shutil.copyfile(src, tmp)
             if not filecmp.cmp(src, tmp, shallow=False):
                 raise RuntimeError("文件复制校验失败：" + name)
-        if process_uses_path(destination) or file_manifest(source) != expected or file_manifest(destination) != actual:
+        if model_in_use(destination) or file_manifest(source) != expected or file_manifest(destination) != actual:
             raise RuntimeError("模型文件发生变化，停止补全")
         for name in missing:
             target = destination / name
@@ -933,11 +934,19 @@ def launch_model(target: dict[str, Any], launcher: Path) -> None:
         print(f"start-splash.sh 退出，状态码：{result.returncode}")
 
 
-def available_quantizations(local: Path, repository: Path | None) -> list[tuple[Path, Path | None, Path | None, str]]:
-    """Merge the two libraries for Splash publication, excluding image pipelines."""
+def available_quantizations(
+    local: Path, repository: Path | None, *, visual: bool = False,
+) -> list[tuple[Path, Path | None, Path | None, str]]:
+    """Merge the libraries for one engine, retaining partial local copies for repair."""
     rows = {}
     for root, side in ((local, 0), (repository, 1)):
         if root is None:
+            continue
+        if visual:
+            for relative in mflux_models.PRESETS:
+                version = root / relative
+                if version.is_dir() and version.resolve() == version:
+                    rows.setdefault(relative, [None, None])[side] = version
             continue
         for model in model_directories(root):
             for version in child_directories(model):
@@ -945,20 +954,21 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
                 pair = rows.setdefault(relative, [None, None])
                 pair[side] = version
     result = []
+    valid = mflux_models.valid_snapshot if visual else valid_quantization
     for relative, (internal, external) in rows.items():
-        if any(folder is not None and is_image_folder(folder) for folder in (internal, external)):
+        if not visual and any(folder is not None and is_image_folder(folder) for folder in (internal, external)):
             continue
-        local_ok = internal is not None and valid_quantization(internal)
-        external_ok = external is not None and valid_quantization(external)
-        if not local_ok and not external_ok and any(
-                p.suffix.casefold() == ".gguf" and gguf_role(p.name) == "image"
-                for folder in (internal, external) if folder is not None for p in folder.iterdir()):
+        local_ok = internal is not None and valid(internal)
+        external_ok = external is not None and valid(external)
+        if not local_ok and not external_ok:
             # Older downloads placed standalone diffusion GGUF files alongside language models.
-            continue
+            if visual or any(p.suffix.casefold() == ".gguf" and gguf_role(p.name) == "image"
+                             for folder in (internal, external) if folder is not None for p in folder.iterdir()):
+                continue
         if local_ok:
             if external_ok:
                 state = "已装载" if is_loaded(external, internal) else "待补全或覆盖"
-            elif external is not None and visual_only_quantization(external):
+            elif not visual and external is not None and visual_only_quantization(external):
                 state = "已装载" if visual_subset_matches(external, internal) else "待补视觉文件"
             else:
                 state = "仅内置"
@@ -976,7 +986,7 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
     return sorted(result, key=lambda row: (rank[row[3]], str(row[0]).casefold()))
 
 
-def publish_model(launcher: Path) -> None:
+def publish_model(launcher: Path, *, visual: bool = False) -> None:
     try:
         local = local_models_dir()
         local.mkdir(parents=True, exist_ok=True)
@@ -985,20 +995,30 @@ def publish_model(launcher: Path) -> None:
         except (OSError, ValueError, RuntimeError) as exc:
             repository = None
             print(f"外置仓库暂不可用：{exc}\n仍可启动内置模型。")
-        rows = available_quantizations(local, repository)
+        rows = available_quantizations(local, repository, visual=visual)
         if not rows:
-            print("没有可选择的量化模型。")
+            if visual:
+                print("未找到可发布的 MFLUX 整包，请检查外置盘或前往「模型下载 → 视觉模型下载 → 推荐模型下载」。")
+            else:
+                print("没有可选择的语言模型。")
             return
-        print(f"\n========== 选择模型 ==========\n内置仓库：{local}\n外置仓库：{repository or '不可用'}")
+        kind = "视觉模型 · MFLUX" if visual else "语言模型 · Splash"
+        print(f"\n========== 选择{kind} ==========\n内置仓库：{local}\n外置仓库：{repository or '不可用'}")
+        if visual:
+            print("选择后将装载到内置目录，并启动或复用 MFLUX 服务。提交任务时才加载权重。")
         for index, (relative, internal, external, state) in enumerate(rows, 1):
-            print(f"  {index:2d}. {relative}  [{state}]")
+            label = mflux_models.PRESETS[relative][0] if visual else relative
+            print(f"  {index:2d}. {label}  [{state}]")
         selected = select_number(rows, "选择量化模型（0 返回）：", lambda row: str(row[0]))
         if selected is None:
             return
-        relative, internal, external, state = selected
-        external_full = external is not None and valid_quantization(external)
-        external_visual = external is not None and visual_only_quantization(external)
-        if internal is not None and external is not None and repository is not None and (external_full or external_visual) and ((external_full and not is_loaded(external, internal)) or (external_visual and not visual_subset_matches(external, internal))):
+        _, internal, external, _ = selected
+        valid = mflux_models.valid_snapshot if visual else valid_quantization
+        external_full = external is not None and valid(external)
+        projector_only = not visual and external is not None and visual_only_quantization(external)
+        if (internal is not None and external is not None and repository is not None
+                and ((external_full and not is_loaded(external, internal))
+                     or (projector_only and not visual_subset_matches(external, internal)))):
             expected, actual = file_manifest(external), file_manifest(internal)
             missing = sorted(set(expected) - set(actual))
             differing = sorted(name for name in expected.keys() & actual.keys() if expected[name] != actual[name])
@@ -1010,7 +1030,7 @@ def publish_model(launcher: Path) -> None:
                 print("补全只处理缺失文件；现有冲突文件需要核查或覆盖。")
             print("  1. 补全缺失文件")
             if external_full:
-                print("  2. 覆盖内置量化目录（先复制并校验，需停止 Splash）")
+                print("  2. 覆盖内置量化目录（先复制并校验，需确保模型未在使用）")
             print("  0. 返回")
             decision = input("请选择 [1/2/0]：").strip()
             if decision == "1":
@@ -1021,17 +1041,24 @@ def publish_model(launcher: Path) -> None:
                 destination = copy_quantization(external, repository, local, overwrite=True)
             else:
                 return
-        elif internal is not None and valid_quantization(internal):
+        elif internal is not None and valid(internal):
             destination = internal
         elif internal is not None:
             print("内置目录不完整且外置仓库没有完整副本，无法安全补全或覆盖。")
             return
-        elif external is not None and repository is not None and valid_quantization(external):
+        elif external is not None and repository is not None and external_full:
             destination = copy_quantization(external, repository, local)
         else:
             print("所选量化模型不完整。")
             return
         if destination is None:
+            return
+        if visual:
+            import mflux_menu
+
+            if not mflux_models.valid_snapshot(destination):
+                raise ValueError("内置 MFLUX 模型包不完整，请检查模型文件。")
+            mflux_menu.publish(destination)
             return
         targets = scan_targets(destination)
         target = targets[0] if len(targets) == 1 else select_target(targets)
@@ -1052,6 +1079,15 @@ def process_uses_path(path: Path) -> bool:
     return str(path) in result.stdout
 
 
+def model_in_use(path: Path) -> bool:
+    if process_uses_path(path):
+        return True
+    if Path(*path.parts[-3:]) in mflux_models.PRESETS:
+        from mflux_menu import model_busy
+        return model_busy(path.parent.name)
+    return False
+
+
 def uninstall_model() -> None:
     try:
         root = local_models_dir()
@@ -1059,12 +1095,14 @@ def uninstall_model() -> None:
         versions = [version for model in model_directories(root)
                     for version in child_directories(model)
                     if is_loaded(repository / version.relative_to(root), version)]
+        print(f"\n========== 模型卸载 ==========\n内置模型目录：{root}")
         if not versions:
             print("没有可安全卸载的内置量化版本（需要外置仓库存在完整副本）。")
             return
-        print(f"内置模型目录：{root}")
+        print("仅列出外置仓库中有完整副本的内置模型。")
         for index, version in enumerate(versions, 1):
-            print(f"  {index:2d}. {version.relative_to(root)}  {human_size(folder_size(version))}")
+            kind = "视觉模型" if is_image_folder(version) else "语言模型"
+            print(f"  {index:2d}. [{kind}] {version.relative_to(root)}  {human_size(folder_size(version))}")
         version = select_number(versions, "选择要卸载的量化版本（0 返回）：", lambda x: x.name)
         if version is None:
             return
@@ -1072,15 +1110,15 @@ def uninstall_model() -> None:
         if len(relative.parts) != 3 or version.resolve() != version:
             print("安全检查失败：拒绝删除非标准路径或符号链接。")
             return
-        if process_uses_path(version):
-            print("检测到运行进程仍引用该模型路径，请先停止对应服务。")
+        if model_in_use(version):
+            print("模型正在使用或有任务排队，请等待任务结束或先停止对应服务。")
             return
         print(f"即将删除：{version}")
         print(f"释放空间：约 {human_size(folder_size(version))}")
         if input("确认删除所选内置量化模型？[y/N]：").strip().casefold() not in ("y", "yes"):
             print("已取消删除。")
             return
-        if not is_loaded(repository / relative, version) or process_uses_path(version):
+        if not is_loaded(repository / relative, version) or model_in_use(version):
             print("安全检查失败：模型正在使用或外置副本已变化。")
             return
         print("正在逐文件比对内外模型内容，确保不会删除唯一副本……")
@@ -1091,7 +1129,7 @@ def uninstall_model() -> None:
                             for name in files):
             print("安全检查失败：内外模型文件内容不同，未删除。")
             return
-        if process_uses_path(version):
+        if model_in_use(version):
             print("模型正在使用，未删除。")
             return
         if file_manifest(source) != files or file_manifest(version) != files:
@@ -1212,20 +1250,21 @@ def check_repository_models() -> None:
 def publishing_menu(launcher: Path) -> None:
     while True:
         print("\n========== 模型发布 ==========")
-        print("  1. 发布模型")
-        print("  2. 卸载模型")
+        print("  1. 语言模型（Splash · GGUF / MLX）")
+        print("  2. 视觉模型（MFLUX · 图片生成 / 编辑）")
+        print("  3. 模型卸载（语言模型 / 视觉模型）")
         print("  0. 返回")
         choice = input("请选择：").strip()
         if choice == "0":
             return
-        if choice == "1":
-            publish_model(launcher)
-            input("\n按回车返回当前菜单...")
-        elif choice == "2":
+        if choice in ("1", "2"):
+            publish_model(launcher, visual=choice == "2")
+        elif choice == "3":
             uninstall_model()
-            input("\n按回车返回当前菜单...")
         else:
-            print("无效选项。")
+            print("无效选项，请输入 0–3。")
+            continue
+        input("\n按回车返回当前菜单...")
 
 
 def repository_menu() -> None:

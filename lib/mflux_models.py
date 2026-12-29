@@ -1,4 +1,5 @@
 """Shared MFLUX download presets and discovery of complete TTYTools snapshots."""
+from pathlib import Path
 
 import model_download_hf as hf
 import model_download_queue as queue
@@ -24,6 +25,28 @@ _CLI = {
 }
 
 
+def _presets():
+    for title, slug, _ in IMAGE_MODELS:
+        base, command = _CLI[slug]
+        for precision in IMAGE_PRECISIONS:
+            name = f"{slug}-mflux-{precision}"
+            relative = Path("mflux-community") / name / f"IMAGE-{precision.upper()}"
+            yield relative, (f"{title} · {precision.upper()}", base, command)
+
+
+# Publication and service discovery must agree on the exact repo and precision.
+PRESETS = dict(_presets())
+
+
+def valid_snapshot(folder: Path) -> bool:
+    try:
+        return (folder.is_dir() and folder.resolve() == folder
+                and (folder / "transformer").is_dir() and not (folder / "unet").exists()
+                and not hf.check_image_folder(folder) and not any(folder.rglob("*.aria2")))
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 def _roots():
     try:
         yield "内置", common.configured_path(common.LOCAL_MODELS_CONFIG, common.DEFAULT_LOCAL_MODELS)
@@ -41,24 +64,17 @@ def list_models(model_id=None) -> list[dict]:
     """Return local CLI targets only. Check indexes and filenames, not weight contents."""
     models = {}
     for origin, root in _roots():
-        for title, slug, _ in IMAGE_MODELS:
-            base, command = _CLI[slug]
-            for precision in IMAGE_PRECISIONS:
-                name = f"{slug}-mflux-{precision}"
-                if name in models or (model_id is not None and model_id != name):
-                    continue
-                folder = root / "mflux-community" / name / f"IMAGE-{precision.upper()}"
-                try:
-                    if (not folder.is_dir() or folder.resolve() != folder
-                            or not (folder / "transformer").is_dir() or (folder / "unet").exists()
-                            or hf.check_image_folder(folder) or any(folder.rglob("*.aria2"))):
-                        continue
-                except (OSError, RuntimeError, ValueError):
-                    continue
-                models[name] = {
-                    "id": name, "label": f"{title} · {precision.upper()} · {origin}",
-                    "path": str(folder), "base": base, "command": command,
-                }
-                if model_id is not None:
-                    return [models[name]]
+        for relative, (label, base, command) in PRESETS.items():
+            name = relative.parent.name
+            if name in models or (model_id is not None and model_id != name):
+                continue
+            folder = root / relative
+            if not valid_snapshot(folder):
+                continue
+            models[name] = {
+                "id": name, "label": f"{label} · {origin}",
+                "path": str(folder), "base": base, "command": command,
+            }
+            if model_id is not None:
+                return [models[name]]
     return list(models.values())

@@ -63,6 +63,10 @@ class MfluxModelsTests(unittest.TestCase):
                     "base": base, "path": str(folder), "command": "mflux-generate-" + command,
                 })
         self.assertEqual(models.list_models(), expected)
+        publish = common.repository_module()
+        rows = publish.available_quantizations(self.local, None, visual=True)
+        self.assertEqual({str(row[1]) for row in rows}, {model["path"] for model in expected})
+        self.assertEqual(publish.available_quantizations(self.local, None), [])
 
     def test_prefer_valid_local_copy_and_fall_back_to_external(self):
         custom = self.temp / "another path"
@@ -91,6 +95,39 @@ class MfluxModelsTests(unittest.TestCase):
         (snapshot(self.local) / "vae/model.safetensors.index.json").write_text(
             '{"weight_map":{"x":"missing.safetensors"}}')
         self.assertEqual(models.list_models(), [])
+        self.assertEqual(common.repository_module().available_quantizations(self.local, None, visual=True), [])
+
+    def test_publish_language_and_visual_models_separately_without_external_disk(self):
+        import mflux_menu
+
+        publish = common.repository_module()
+        folder = snapshot(self.local)
+        lang = self.local / "owner/chat/Q4_K_M"
+        lang.mkdir(parents=True)
+        (lang / "chat-Q4_K_M.gguf").write_bytes(b"weights")
+        with patch.object(publish, "launch_model") as splash, patch.object(mflux_menu, "start") as start, \
+                patch.object(mflux_menu, "request", return_value={"models": models.list_models()}) as request, \
+                patch("builtins.input", side_effect=["1", "1", "", "2", "1", "n", "", "0"]):
+            publish.publishing_menu(self.temp / "launcher")
+        splash.assert_called_once()
+        self.assertEqual(splash.call_args.args[0]["path"], str(lang))
+        start.assert_called_once_with()
+        request.assert_called_once_with("/models")
+        self.assertTrue(folder.is_dir())
+
+    def test_publish_repairs_incomplete_local_snapshot_before_starting_service(self):
+        import mflux_menu
+
+        publish = common.repository_module()
+        local = snapshot(self.local)
+        external = snapshot(self.external)
+        (local / "vae/0.safetensors").unlink()
+        with patch.object(publish, "process_uses_path", return_value=False), \
+                patch.object(mflux_menu, "current_token", return_value=None), \
+                patch.object(mflux_menu, "publish") as start, patch("builtins.input", side_effect=["1", "1"]):
+            publish.publish_model(self.temp / "launcher", visual=True)
+        self.assertTrue(publish.is_loaded(external, local))
+        start.assert_called_once_with(local)
 
     def test_reject_ancestor_and_component_symlinks(self):
         folder = snapshot(self.temp / "unmanaged")

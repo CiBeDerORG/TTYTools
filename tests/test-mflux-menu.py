@@ -54,6 +54,28 @@ class MenuTests(unittest.TestCase):
             request.assert_called_once_with("/status")
             start.assert_not_called()
 
+    def test_publication_rejects_external_fallback_for_the_same_model_id(self):
+        local = self.root / "model" / "IMAGE-Q8"
+        result = {"models": [{"id": "model", "path": "/other/model/IMAGE-Q8"}]}
+        with patch.object(menu, "start"), patch.object(menu, "request", return_value=result), \
+                patch("builtins.input") as ask:
+            with self.assertRaisesRegex(RuntimeError, "未识别"):
+                menu.publish(local)
+            ask.assert_not_called()
+
+    def test_busy_check_distinguishes_model_and_state_and_requires_valid_status(self):
+        jobs = [{"model": "a", "state": "running"}, {"model": "b", "state": "queued"},
+                {"model": "c", "state": "done"}, {"model": "d", "state": "failed"}]
+        with patch.object(menu, "current_token", return_value="live"), \
+                patch.object(menu, "request", return_value={"jobs": jobs}):
+            self.assertTrue(menu.model_busy("a"))
+            self.assertTrue(menu.model_busy("b"))
+            self.assertFalse(menu.model_busy("c"))
+            self.assertFalse(menu.model_busy("d"))
+            jobs.append({"model": "e"})
+            with self.assertRaisesRegex(RuntimeError, "无法确认"):
+                menu.model_busy("e")
+
     def test_stop_refuses_to_interrupt_a_new_instance(self):
         with patch.object(menu, "current_token", side_effect=["old", "new"]), \
                 patch.object(menu, "request", return_value={"jobs": []}) as request, \

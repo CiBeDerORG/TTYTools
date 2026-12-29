@@ -69,6 +69,16 @@ Disk analysis option **9. Empty Trash** permanently removes the contents of the 
 
 ## Model publishing
 
+Open **2. 模型管理 → 1. 模型发布** and choose one of the following options.
+
+| Menu item | Action |
+| --- | --- |
+| **1. 语言模型** | Select a GGUF or MLX language model and launch Splash. GGUF projectors stay with their language model. |
+| **2. 视觉模型** | Select a [complete MFLUX model](#complete-mflux-downloads) and precision. TTYTools copies an external selection into the local library, starts or reuses [MFLUX](#mflux-service-management), and checks that the service found the selected local path. You can submit a generation or editing job immediately. Weights load when inference begins. |
+| **3. 模型卸载** | Choose a local copy from the combined list labeled 语言模型 or 视觉模型. TTYTools keeps the external original and blocks removal while the model is in use or has queued MFLUX jobs. |
+
+Uninstall frees local disk space. The MFLUX service can still use the external copy while its drive is mounted. Shared Omni components stay in the external component library.
+
 Model management uses the same directory layout for both the external repository and local model library:
 
 ```text
@@ -76,7 +86,7 @@ Model management uses the same directory layout for both the external repository
   <author>/
     <model>/
       <quantization>/
-        model.gguf (or multiple GGUF shards / MLX files)
+        model.gguf (or GGUF shards, MLX files or MFLUX component folders)
 ```
 
 When publishing starts Splash, the launcher searches for `mmproj` beside the local GGUF, in its model directory, and in the matching configured external repository quantization. It ignores stale Splash.app projector paths and asks for an explicit local `mmproj` path when no unique projector can be found (or use `./start-splash.sh --mmproj /absolute/path/mmproj.gguf`). If none is supplied for a GGUF model, it starts in text-only mode. In SSH auto mode (`-y`), an unreadable login Keychain now prompts for the existing Splash API Key without echoing or saving it; unattended runs still stop with a clear error. The same manually entered key may be needed again until Keychain access is restored. If authentication was disabled on a previous loopback-only run, network listening still requires a nonempty key; an interactive terminal can enter it manually.
@@ -85,7 +95,9 @@ The local model library defaults to `~/AI/models/`. Repository submenu option **
 
 The external repository defaults to `/Volumes/爱国者1T/models` when selected through Model repository → **3. Set/change external repository** → **1. Default**. Option **2** in the repository path selection dialog accepts a custom existing folder. The saved path is read from `~/.config/ttytools/model-repository.path` when publishing; if the saved external volume is not mounted, TTYTools discovers it with `diskutil` and attempts to mount it. The volume UUID and relative repository path are saved in `model-repository.volume.json` so subsequent mounts can follow the originally selected disk even when its mount point changes. Legacy path-only configurations are upgraded on successful access.
 
-Publishing merges the local and external model lists, displaying each author/model/quantization directly and sorting usable local models first. A structurally valid local quantization can start even if the external disk is unavailable. No model version management is performed. When external and internal quantizations differ, the publishing menu lists missing files and asks whether to add only missing files or overwrite the internal quantization. Overwrite requires a complete external source, explicit confirmation, and a stopped model process; it stages and verifies the full new copy before replacing the internal directory. A visual-only external directory can add missing projector files to an existing internal main model, but cannot replace that model. Copying an external quantization reserves local space and uses a stable hidden staging directory with a per-model lock; interrupted rsync copies retain their partial data and can resume when the same quantization is selected again. An existing incomplete final directory is never automatically overwritten. Confirmed overwrite retains a recoverable backup until the replacement is promoted. Already-present visual files do not trigger another repair prompt. External originals remain untouched. The selected local target is passed to `start-splash.sh --model-dir PATH`. Interactive and saved-default startup modes remain available.
+Each publishing menu combines the local and external libraries and lists usable local models first. A complete local model can start even if the external disk is unavailable. When copies differ, the menu lists missing files and offers repair or replacement. Replacement requires a complete external source, explicit confirmation and an idle model. TTYTools reserves disk space and verifies the new copy in a hidden staging directory under a per-model lock. Selecting the same quantization again resumes an interrupted rsync copy. A replacement retains a recoverable backup until the new copy is in place. External originals remain untouched.
+
+For language models, a directory containing only projector files can supply missing files for an existing GGUF model. TTYTools skips projectors already present and requires the full model for replacement. It passes the selected local target to `start-splash.sh --model-dir PATH` with either interactive or saved-default startup settings.
 
 Uninstall removes only the selected local quantization when an intact matching external copy exists, after checking for running processes, displaying its full relative path and obtaining y/n confirmation, and comparing the actual file contents before deletion. Model management → Splash service management → **6. Clean Splash cache** explicitly clears the contents of `~/Library/Application Support/Splash/models` after showing the estimated allocated size, verifying the configured model repositories do not overlap, requiring `[y/N]` confirmation, stopping identifiable Splash.app and inference processes (SIGTERM followed by SIGKILL if needed), and verifying that no Splash processes or cache file holders remain. It never follows symlinks or deletes configured model repositories, runtime logs, preferences, or credentials. Cached models may need to be downloaded again. Existing saved repository paths are preserved when the default changes; select the default again to change a previously saved path. Splash CLI upgrades use Homebrew when the `splash` formula is installed; Splash.app upgrades use the `splash-app` cask when present.
 

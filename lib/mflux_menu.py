@@ -45,6 +45,8 @@ def request(path, data=None):
         if response.status not in (200, 202):
             raise RuntimeError(result.get("error", f"HTTP {response.status}"))
         return result
+    except http.client.HTTPException as exc:
+        raise RuntimeError(f"MFLUX 服务响应异常：{exc}") from exc
     finally:
         connection.close()
 
@@ -101,7 +103,7 @@ def start():
     while time.monotonic() < deadline and proc.poll() is None:
         if current_token() and request("/status")["pid"] == proc.pid:
             print(f"MFLUX 已启动，PID {proc.pid} · {ADDRESS}")
-            print("空闲时不加载模型，选择 6 提交任务。")
+            print("空闲时不加载模型，可在「MFLUX 服务管理 → 6. 提交任务」中出图。")
             return
         time.sleep(0.1)
     raise RuntimeError(f"未确认服务启动，请查看运行状态和日志：{log}")
@@ -148,6 +150,35 @@ def status():
             print(f"    {job['error']}")
 
 
+def model_busy(model_id):
+    """Queued jobs resolve their model path only when inference begins."""
+    if not current_token():
+        return False
+    status = request("/status")
+    jobs = status.get("jobs") if isinstance(status, dict) else None
+    if not isinstance(jobs, list) or any(
+            not isinstance(job, dict) or not job.get("model") or job.get("state") not in STATES
+            for job in jobs):
+        raise RuntimeError("无法确认 MFLUX 任务状态。")
+    return any(job["model"] == model_id and job["state"] in ("queued", "running") for job in jobs)
+
+
+def publish(folder: Path):
+    """Expose the selected local copy through the existing on-demand service."""
+    start()
+    model_id = folder.parent.name
+    models = request("/models")["models"]
+    model = next((m for m in models if m["id"] == model_id and m["path"] == str(folder)), None)
+    if model is None:
+        raise RuntimeError(f"MFLUX 未识别所选内置模型，请检查模型目录：{folder}")
+    print(f"视觉模型已发布：{model['label']}\n模型 ID：{model_id}\n模型目录：{folder}")
+    if input("立即使用此模型提交出图任务？[y/N]：").strip().lower() in ("y", "yes"):
+        try:
+            submit_job(model)
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"出图任务提交失败：{exc}")
+
+
 def submit():
     models = request("/models")["models"]
     if not models:
@@ -162,6 +193,10 @@ def submit():
         raise ValueError("无效的模型编号。")
     model = models[choice - 1]
     print(f"模型目录：{model['path']}")
+    submit_job(model)
+
+
+def submit_job(model):
     print("串行出图，每次一张。请先释放其他占用大量统一内存的模型。")
     prompt = input("提示词（回车取消）：").strip()
     if not prompt:
@@ -179,7 +214,7 @@ def submit():
     if seed:
         data["seed"] = int(seed)
     job = request("/jobs", data)
-    print(f"已加入串行队列：{job['id']}，选择 3 查看进度。\n输出：{job['output']}")
+    print(f"已加入串行队列：{job['id']}，在「MFLUX 服务管理 → 3」查看进度。\n输出：{job['output']}")
 
 
 def follow_logs():

@@ -123,6 +123,48 @@ class ServiceTests(unittest.TestCase):
         self.wait_for(lambda: pid.exists() and pid.read_text())
         return job
 
+    def test_publish_external_model_and_protect_queued_job_until_done(self):
+        relative = Path("mflux-community") / FLUX3 / "IMAGE-Q8"
+        local = self.home / "AI/models" / relative
+        repo = self.home / "external models"
+        external = repo / relative
+        external.parent.mkdir(parents=True)
+        local.rename(external)
+        # FLUX 3 packages the tokenizer alongside the text encoder weights.
+        (external / "tokenizer/tokenizer.json").rename(external / "text_encoder/tokenizer.json")
+        (external / "tokenizer").rmdir()
+        (self.home / ".config/ttytools/model-repository.path").write_text(str(repo))
+        self.hold()  # Keep the next model queued, with no CLI process using its path.
+
+        def menu(answers):
+            script = (f"import mflux_service as s; s.PORT = {self.port}\n"
+                      "import model_repository as repo\n"
+                      "repo.repository_module().publishing_menu(None)")
+            result = subprocess.run([sys.executable, "-c", script], cwd=LIB, env=self.env,
+                                    input=answers, text=True, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            return result.stdout
+
+        # Two local models precede the external model. Only the latter has a backup.
+        output = menu("2\n3\ny\nnew picture\n\n\n42\n\n3\n1\n\n0\n")
+        self.assertIn("视觉模型已发布", output)
+        self.assertIn("FLUX 3 Image Klein · Q8", output)
+        self.assertIn("有任务排队", output)
+        self.assertTrue(local.is_dir())
+        job, = [job for job in self.jobs().values() if job["model"] == FLUX3]
+        self.assertEqual((job["state"], job["seed"]), ("queued", 42))
+        (self.home / "release").touch()
+        self.wait_for(lambda: self.jobs()[job["id"]]["state"] == "done")
+        command, args, prompt = json.loads((self.home / "calls").read_text().splitlines()[-1])
+        self.assertEqual((command, prompt), ("mflux-generate-flux3", "new picture"))
+        self.assertEqual(args[args.index("--base-model") + 1], "flux3-image-klein")
+        self.assertIn("--low-ram", args)
+        self.assertEqual(args[args.index("--model") + 1], str(local))
+        self.assertIn("已卸载", menu("3\n1\ny\n\n0\n"))
+        self.assertFalse(local.exists())
+        self.assertTrue(external.is_dir())
+        self.assertEqual(self.request("/status")["pid"], self.server.pid)
+
     def test_serial_edit_and_recovery_after_failure(self):
         models = self.request("/models")["models"]
         self.assertEqual({model["id"] for model in models}, {FLUX2, FLUX3, QWEN})

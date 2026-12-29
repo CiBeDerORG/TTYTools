@@ -225,6 +225,58 @@ class ModelPublishTests(unittest.TestCase):
                 self.assertFalse((local / relative).exists())
                 self.assertTrue((external / relative / "model-Q4_K_M.gguf").exists())
 
+    def test_uninstall_labels_both_types_and_removes_only_the_selected_local_version(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        language = Path("author/chat/Q4_K_M")
+        image = Path("mflux-community/flux2-klein-4b-mflux-q8/IMAGE-Q8")
+        for choice, selected, other in (("1", language, image), ("2", image, language)):
+            with self.subTest(choice=choice), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp).resolve()
+                local, repo = base / "local", base / "repo"
+                for root in (local, repo):
+                    (root / language).mkdir(parents=True)
+                    (root / language / "chat-Q4_K_M.gguf").write_bytes(b"weights")
+                    (root / language / "mmproj.gguf").write_bytes(b"projector")
+                    self.make_image_model(root / image)
+                output = StringIO()
+                with patch.object(model_publish, "local_models_dir", return_value=local), \
+                        patch.object(model_publish, "active_repository", return_value=repo), \
+                        patch.object(model_publish, "process_uses_path", return_value=False), \
+                        patch("mflux_menu.current_token", return_value=None), \
+                        patch("builtins.input", side_effect=[choice, "y"]), redirect_stdout(output):
+                    model_publish.uninstall_model()
+                lines = output.getvalue().splitlines()
+                for relative, label in ((language, "语言模型"), (image, "视觉模型")):
+                    self.assertTrue(any(str(relative) in row and label in row for row in lines), lines)
+                    self.assertTrue(model_publish.valid_quantization(repo / relative))
+                self.assertFalse((local / selected).exists())
+                self.assertTrue(model_publish.is_loaded(repo / other, local / other))
+
+    def test_uninstall_preserves_unique_or_different_image_weights(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            local, repo = base / "local", base / "repo"
+            image = Path("mflux-community/flux2-klein-4b-mflux-q8/IMAGE-Q8")
+            weights = image / "transformer/model.safetensors"
+            self.make_image_model(local / image)
+            repo.mkdir()
+            with patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "active_repository", return_value=repo), \
+                    patch.object(model_publish, "process_uses_path", return_value=False), \
+                    patch("mflux_menu.current_token", return_value=None):
+                with patch("builtins.input") as ask:
+                    model_publish.uninstall_model()
+                ask.assert_not_called()
+                self.assertEqual((local / weights).read_bytes(), b"weights")
+                self.make_image_model(repo / image)
+                (repo / weights).write_bytes(b"changed")  # Same size, different content.
+                with patch("builtins.input", side_effect=["1", "y"]):
+                    model_publish.uninstall_model()
+                self.assertEqual((local / weights).read_bytes(), b"weights")
+                self.assertEqual((repo / weights).read_bytes(), b"changed")
+
     def test_uninstall_keeps_local_copy_on_ps_failure_or_external_disconnect(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp).resolve()
