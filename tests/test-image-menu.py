@@ -90,7 +90,12 @@ class ComponentMenuTests(unittest.TestCase):
         self.info.assert_called_once_with(hf.OFFICIAL, ui.OMNI, "")
 
     def test_cancel_does_not_create_tasks_or_external_files(self):
-        self.assertFalse(self.choose("1", "1", "3", "0"))
+        for cancel in ("0", "０"):
+            with self.subTest(cancel=cancel):
+                self.output.seek(0)
+                self.output.truncate()
+                self.assertFalse(self.choose("1", "1", "3", cancel))
+                self.assertIn("已取消本次选择，未创建下载任务", self.output.getvalue())
         self.assertIn("4step-i2i.json", self.output.getvalue())
         self.assertFalse((self.root / "Image").exists())
         self.start.assert_not_called()

@@ -157,9 +157,10 @@ class ComponentPicker:
                 print("Omni 工作流默认使用 BF16，使用 GGUF 时请换用支持 qwen_image21 的加载器。")
             if any("convrot" in c["name"].lower() for c in picked):
                 print("INT8 ConvRot 在 Mac 上依赖运行引擎支持。下载容量不代表推理峰值内存。")
-            print("输入编号替换组件 · A 跨仓库添加 · D 移除 · Y 确认下载并复用已有组件 · 0 返回")
-            cmd = input("请选择：").strip().lower()
-            if cmd in ("", "0", "n"):
+            print("输入编号替换组件 · A 跨仓库添加 · D 移除 · Y 确认下载并复用已有组件 · 0 取消并返回下载菜单")
+            cmd = input("请输入选项并按回车：").strip().lower()
+            if cmd in ("", "0", "０", "n"):
+                print("已取消本次选择，未创建下载任务。", flush=True)
                 return
             if cmd == "y":
                 if plan["reserved"] > plan["free"]:
