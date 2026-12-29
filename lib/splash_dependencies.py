@@ -335,7 +335,7 @@ def enqueue_draft(repo, confirm=True):
     if confirm and input("创建后台草稿下载任务？[y/N]：").strip().lower() != "y":
         return False
     if not shutil.which("aria2c"):
-        raise RuntimeError("请先在模型下载菜单安装 aria2。")
+        raise RuntimeError("请先到「模型下载 → 4. aria2 服务管理 → 1. 安装 / 启动服务」安装 aria2。")
     task_id = queue.enqueue(repo, revision, quant, files, base, kind="draft")
     if task_id:
         print(f"草稿任务已就绪：{task_id}")

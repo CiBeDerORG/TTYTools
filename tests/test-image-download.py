@@ -69,7 +69,7 @@ class ImageDownloadTests(unittest.TestCase):
     def test_menu_shortcut_rejects_unexpected_flat_repository(self):
         llm = [entry("config.json", b"{}"), entry("model.safetensors", b"weights")]
         with patch.object(menu.sys, "platform", "darwin"), patch.object(queue, "publish_module"), \
-                patch("builtins.input", side_effect=["8", "3", "3", "Q5", "0"]), \
+                patch("builtins.input", side_effect=["2", "3", "3", "Q5", "0"]), \
                 patch.object(hf, "model_info", return_value=(REV, llm)) as info, \
                 patch.object(queue, "service_start") as start:
             self.assertEqual(menu.main(), 0)

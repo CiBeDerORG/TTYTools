@@ -225,12 +225,35 @@ def choose_image_model():
     choose_model(False, image_repo=f"mflux-community/{slug}-mflux-{precision}")
 
 
+def language_menu():
+    while True:
+        print("\n========== 语言模型下载 · GGUF / MLX ==========")
+        print("  1. 搜索 Hugging Face 模型")
+        print("  2. 指定模型地址下载")
+        print("  3. 下载 DFlash2 草稿")
+        print("  4. 检查并补齐草稿")
+        print("  0. 返回模型下载")
+        choice = input("请选择：").strip()
+        if choice in ("0", ""):
+            return
+        if choice in ("1", "2"):
+            choose_model(choice == "1")
+        elif choice == "3":
+            raw = input("输入 DFlash2 草稿仓库（回车或 0 返回）：").strip()
+            if raw not in ("", "0"):
+                repo = hf.repo_id(raw)
+                if ensure_aria2():
+                    dependencies.enqueue_draft(repo)
+        elif choice == "4":
+            check_downloaded_dependencies()
+
+
 def image_menu():
     while True:
         print("\n========== 视觉模型下载 · 图片生成 / 编辑 ==========")
         print("  1. 搜索 Hugging Face\n  2. 指定仓库地址")
         print("  3. 推荐模型下载（MFLUX 整包 / Omni 组合）")
-        print("  4. 自定义组件组合（可跨仓库）\n  5. 公共组件管理 / 校验 / 补齐\n  0. 返回")
+        print("  4. 自定义组件组合（可跨仓库）\n  5. 公共组件管理 / 校验 / 补齐\n  0. 返回模型下载")
         choice = input("请选择：").strip()
         if choice in ("0", ""):
             return
@@ -524,7 +547,7 @@ def config_menu():
         print("  4. 总限速：" + str(cfg["limit"]) + "（0 不限速）")
         print("  5. RPC 端口：" + str(cfg["port"]))
         print("  6. 设置 Hugging Face Token（钥匙串）")
-        print("  0. 返回")
+        print("  0. 返回 aria2 服务管理")
         choice = input("请选择：").strip()
         if choice == "0":
             return
@@ -559,7 +582,8 @@ def service_menu():
     while True:
         print("\n========== aria2 服务管理 ==========")
         print("服务：" + queue.service_status())
-        print("  1. 安装 / 启动服务（自动）\n  2. 停止服务（保留任务）\n  3. 查看日志\n  4. 使用 LaunchAgent 启动 / 切换（保留断点）\n  0. 返回")
+        print("  1. 安装 / 启动服务（自动）\n  2. 停止服务（保留任务）\n  3. 查看日志")
+        print("  4. 使用 LaunchAgent 启动 / 切换（保留断点）\n  5. 下载配置\n  0. 返回模型下载")
         choice = input("请选择：").strip()
         if choice == "0":
             return
@@ -576,6 +600,8 @@ def service_menu():
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 print("LaunchAgent 启动 / 切换失败：" + str(exc))
             input("\n按回车返回当前菜单...")
+        elif choice == "5":
+            config_menu()
 
 
 def main():
@@ -587,35 +613,23 @@ def main():
         print("\n========== TTYTools · 模型下载 ==========")
         print("下载引擎：aria2")
         print("外置仓库：" + str(queue.publish_module().repository_path() or "未设置"))
-        print("  1. 搜索 Hugging Face 模型")
-        print("  2. 指定模型地址下载")
+        print("  1. 语言模型下载（GGUF / MLX）")
+        print("  2. 视觉模型下载（图片生成 / 编辑）")
         print("  3. 下载任务管理")
-        print("  4. 下载配置")
-        print("  5. aria2 服务管理")
-        print("  6. 独立下载 DFlash2 草稿模型")
-        print("  7. 检查并补全已下载模型的草稿依赖")
-        print("  8. 视觉模型下载（图片生成 / 编辑 · FLUX、Qwen-Image）")
+        print("  4. aria2 服务管理")
         print("  0. 返回模型管理")
         try:
             choice = input("请选择：").strip()
             if choice in ("0", ""):
                 return 0
-            if choice in ("1", "2"):
-                choose_model(choice == "1")
+            if choice == "1":
+                language_menu()
+            elif choice == "2":
+                image_menu()
             elif choice == "3":
                 task_menu()
             elif choice == "4":
-                config_menu()
-            elif choice == "5":
                 service_menu()
-            elif choice == "6":
-                raw = input("输入 DFlash2 草稿仓库（回车返回）：").strip()
-                if raw and ensure_aria2():
-                    dependencies.enqueue_draft(hf.repo_id(raw))
-            elif choice == "7":
-                check_downloaded_dependencies()
-            elif choice == "8":
-                image_menu()
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             print("操作失败：" + (str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__))
 

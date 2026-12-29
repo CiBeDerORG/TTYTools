@@ -11,7 +11,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch, MagicMock
+from unittest.mock import call, patch, MagicMock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "lib"))
 import model_download_hf as hf
@@ -24,6 +24,42 @@ def entry(name, data=b"weights"):
 
 
 class ModelDownloadTest(unittest.TestCase):
+    def test_download_menu_groups_models_drafts_and_shared_tasks(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        answers = ["1", "1", "2", "3", "0", "3", "owner/draft", "4", "0",
+                   "2", "1", "2", "0", "3", "0"]
+        with patch.object(menu.sys, "platform", "darwin"), patch.object(queue, "prepare"), \
+                patch.object(queue, "publish_module"), patch("builtins.input", side_effect=answers), \
+                patch.object(menu, "choose_model") as choose, patch.object(menu, "task_menu") as tasks, \
+                patch.object(menu, "ensure_aria2", return_value=True) as ensure, \
+                patch.object(menu.dependencies, "enqueue_draft") as draft, \
+                patch.object(menu, "check_downloaded_dependencies") as check:
+            self.assertEqual(menu.main(), 0)
+        self.assertEqual(choose.call_args_list, [call(True), call(False), call(True, image_only=True),
+                                                call(False, image_only=True)])
+        ensure.assert_called_once_with()
+        draft.assert_called_once_with("owner/draft")
+        check.assert_called_once_with()
+        tasks.assert_called_once_with()
+
+    def test_download_configuration_is_inside_aria2_and_returns_to_service_menu(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(queue, "ROOT", Path(tmp)), \
+                patch.object(menu.sys, "platform", "darwin"), patch.object(queue, "publish_module"), \
+                patch.object(queue, "service_status", return_value="未启动"), \
+                patch.object(menu, "show_logs") as logs, patch.object(queue, "service_start") as start, \
+                patch("builtins.input", side_effect=["4", "5", "4", "20M", "0", "3", "0", "0"]):
+            self.assertEqual(menu.main(), 0)
+            self.assertEqual(queue.settings()["limit"], "20M")
+            logs.assert_called_once_with()
+            start.assert_not_called()
+
     def test_selected_model_draft_only_bypasses_main_and_visual_tasks(self):
         spec = importlib.util.spec_from_file_location("model_download_menu",
             Path(__file__).resolve().parents[1] / "lib/model-download.py")
