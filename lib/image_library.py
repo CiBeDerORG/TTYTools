@@ -146,7 +146,7 @@ def _complete(root, identity, record):
         print("外置盘空间不足，未创建下载任务。")
         return
     if not shutil.which("aria2c"):
-        print("请先到「模型下载 → 4. aria2 服务管理 → 1. 安装 / 启动服务」安装 aria2。")
+        print("请先到「模型下载 → 3. aria2 服务管理 → 1. 安装 / 启动服务」安装 aria2。")
         return
     if input(f"确认补齐「{record['title']}」的缺失组件？[y/N]：").strip().lower() != "y":
         return

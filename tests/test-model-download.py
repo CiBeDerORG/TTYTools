@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import plistlib
@@ -29,21 +30,24 @@ class ModelDownloadTest(unittest.TestCase):
             Path(__file__).resolve().parents[1] / "lib/model-download.py")
         menu = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(menu)
-        answers = ["1", "1", "2", "3", "0", "3", "owner/draft", "4", "0",
-                   "2", "1", "2", "0", "3", "0"]
+        answers = ["1", "1", "2", "3", "0", "3", "owner/draft", "4", "5", "0",
+                   "2", "1", "2", "6", "0", "0"]
         with patch.object(menu.sys, "platform", "darwin"), patch.object(queue, "prepare"), \
                 patch.object(queue, "publish_module"), patch("builtins.input", side_effect=answers), \
                 patch.object(menu, "choose_model") as choose, patch.object(menu, "task_menu") as tasks, \
                 patch.object(menu, "ensure_aria2", return_value=True) as ensure, \
                 patch.object(menu.dependencies, "enqueue_draft") as draft, \
-                patch.object(menu, "check_downloaded_dependencies") as check:
+                patch.object(menu, "check_downloaded_dependencies") as check, \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(menu.main(), 0)
+        self.assertIn("5. 下载任务管理", output.getvalue())
+        self.assertIn("6. 下载任务管理", output.getvalue())
         self.assertEqual(choose.call_args_list, [call(True), call(False), call(True, image_only=True),
                                                 call(False, image_only=True)])
         ensure.assert_called_once_with()
         draft.assert_called_once_with("owner/draft")
         check.assert_called_once_with()
-        tasks.assert_called_once_with()
+        self.assertEqual(tasks.call_args_list, [call(), call()])
 
     def test_download_configuration_is_inside_aria2_and_returns_to_service_menu(self):
         spec = importlib.util.spec_from_file_location("model_download_menu",
@@ -54,11 +58,56 @@ class ModelDownloadTest(unittest.TestCase):
                 patch.object(menu.sys, "platform", "darwin"), patch.object(queue, "publish_module"), \
                 patch.object(queue, "service_status", return_value="未启动"), \
                 patch.object(menu, "show_logs") as logs, patch.object(queue, "service_start") as start, \
-                patch("builtins.input", side_effect=["4", "5", "4", "20M", "0", "3", "0", "0"]):
+                patch("builtins.input", side_effect=["3", "5", "4", "20M", "0", "3", "0", "0"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
             self.assertEqual(menu.main(), 0)
+            self.assertNotIn("下载任务管理", output.getvalue())
+            self.assertIn("3. aria2 服务管理", output.getvalue())
             self.assertEqual(queue.settings()["limit"], "20M")
             logs.assert_called_once_with()
             start.assert_not_called()
+
+    def test_empty_task_menu_refreshes_storage_on_the_configured_volume(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        gib = 1024**3
+        usage = [MagicMock(total=100*gib, used=used*gib, free=free*gib)
+                 for used, free in [(40, 58), (41, 57)]]
+        identity = {"saved_path": "/Volumes/disk/models", "uuid": "saved-uuid", "relative": "models"}
+        root = Path("/Volumes/disk 1/models")
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(queue.common, "REPOSITORY_CONFIG", Path(tmp) / "repo.path") as config, \
+                patch.object(queue, "mounted_repository", return_value=root) as mounted, \
+                patch.object(queue, "tasks", return_value=[]), \
+                patch.object(shutil, "disk_usage", side_effect=usage) as disk, \
+                patch("builtins.input", side_effect=["R", "0"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
+            config.write_text(identity["saved_path"])
+            config.with_suffix(".volume.json").write_text(json.dumps(identity))
+            menu.task_menu()
+        mounted.assert_called_with(identity, mount_if_needed=False)
+        self.assertEqual(disk.call_args_list, [call(root), call(root)])
+        self.assertIn("暂无下载任务", output.getvalue())
+        self.assertIn("总存储量 100.0 GiB · 已使用 40.0 GiB · 可用 58.0 GiB", output.getvalue())
+        self.assertIn("总存储量 100.0 GiB · 已使用 41.0 GiB · 可用 57.0 GiB", output.getvalue())
+
+    def test_unavailable_storage_does_not_block_task_management(self):
+        spec = importlib.util.spec_from_file_location("model_download_menu",
+            Path(__file__).resolve().parents[1] / "lib/model-download.py")
+        menu = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(menu)
+        task = {"id": "test", "repo": "a/b", "quant": "Q8", "state": "queued", "done": 0, "total": 10}
+        with patch.object(queue, "configured_repository", side_effect=[None, queue.DiskUnavailable()]), \
+                patch.object(queue, "tasks", return_value=[task]), patch.object(queue, "request") as request, \
+                patch.object(shutil, "disk_usage") as disk, patch("builtins.input", side_effect=["1", "1", "0"]), \
+                patch("sys.stdout", new_callable=io.StringIO) as output:
+            menu.task_menu()
+        disk.assert_not_called()
+        self.assertEqual(output.getvalue().count("总存储量 — · 已使用 — · 可用 —"), 2)
+        self.assertIn("a/b/Q8", output.getvalue())
+        request.assert_called_once_with("test", "pause")
 
     def test_selected_model_draft_only_bypasses_main_and_visual_tasks(self):
         spec = importlib.util.spec_from_file_location("model_download_menu",

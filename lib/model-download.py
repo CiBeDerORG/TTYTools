@@ -232,6 +232,7 @@ def language_menu():
         print("  2. 指定模型地址下载")
         print("  3. 下载 DFlash2 草稿")
         print("  4. 检查并补齐草稿")
+        print("  5. 下载任务管理")
         print("  0. 返回模型下载")
         choice = input("请选择：").strip()
         if choice in ("0", ""):
@@ -246,6 +247,8 @@ def language_menu():
                     dependencies.enqueue_draft(repo)
         elif choice == "4":
             check_downloaded_dependencies()
+        elif choice == "5":
+            task_menu()
 
 
 def image_menu():
@@ -253,7 +256,9 @@ def image_menu():
         print("\n========== 视觉模型下载 · 图片生成 / 编辑 ==========")
         print("  1. 搜索 Hugging Face\n  2. 指定仓库地址")
         print("  3. 推荐模型下载（MFLUX 整包 / Omni 组合）")
-        print("  4. 自定义组件组合（可跨仓库）\n  5. 公共组件管理 / 校验 / 补齐\n  0. 返回模型下载")
+        print("  4. 自定义组件组合（可跨仓库）\n  5. 公共组件管理 / 校验 / 补齐")
+        print("  6. 下载任务管理")
+        print("  0. 返回模型下载")
         choice = input("请选择：").strip()
         if choice in ("0", ""):
             return
@@ -268,6 +273,8 @@ def image_menu():
         elif choice == "5":
             from image_library import library_menu
             library_menu()
+        elif choice == "6":
+            task_menu()
 
 
 def download_image(repo, revision, variants, base):
@@ -463,13 +470,27 @@ def check_downloaded_dependencies():
             print("主模型与草稿依赖检查通过。")
 
 
+def show_download_storage():
+    try:
+        root = queue.configured_repository()
+        usage = shutil.disk_usage(root) if root is not None else None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        usage = None
+    if usage is None:
+        print("下载仓库未设置或暂不可用，请检查仓库路径和磁盘挂载状态。")
+        print("总存储量 — · 已使用 — · 可用 —")
+        return
+    print(f"下载仓库：{root}")
+    print(f"总存储量 {size(usage.total)} · 已使用 {size(usage.used)} · 可用 {size(usage.free)}")
+
+
 def task_menu():
     while True:
+        print("\n========== 下载任务管理 ==========")
+        show_download_storage()
         records = queue.tasks()
         if not records:
             print("暂无下载任务。")
-            return
-        print("\n========== 下载任务 ==========")
         for i, t in enumerate(records, 1):
             percent = task_percent(t)
             speed = t.get("speed", 0)
@@ -479,7 +500,8 @@ def task_menu():
                   + (f" · {size(speed)}/s · 剩余约 {max(0, eta)/60:.1f} 分钟" if eta is not None else ""))
             if t.get("error") and t["state"] in ("failed", "waiting_disk"):
                 print("      " + t["error"])
-        answer = input("选择任务（R 刷新，L 实时进度，0 返回）：").strip()
+        prompt = "选择任务（R 刷新，L 实时进度，0 返回）：" if records else "R 刷新，0 返回："
+        answer = input(prompt).strip()
         if answer.lower() == "l":
             live_progress()
             continue
@@ -522,6 +544,7 @@ def live_progress():
         if sys.stdout.isatty():
             print("\033[2J\033[H", end="")
         print("实时下载进度（回车返回）")
+        show_download_storage()
         for t in queue.tasks():
             percent = task_percent(t)
             print(f"{t['repo']}/{t['quant']} [{task_state_label(t)}] {percent:.1f}% · {size(t.get('speed', 0))}/s")
@@ -615,8 +638,7 @@ def main():
         print("外置仓库：" + str(queue.publish_module().repository_path() or "未设置"))
         print("  1. 语言模型下载（GGUF / MLX）")
         print("  2. 视觉模型下载（图片生成 / 编辑）")
-        print("  3. 下载任务管理")
-        print("  4. aria2 服务管理")
+        print("  3. aria2 服务管理")
         print("  0. 返回模型管理")
         try:
             choice = input("请选择：").strip()
@@ -627,8 +649,6 @@ def main():
             elif choice == "2":
                 image_menu()
             elif choice == "3":
-                task_menu()
-            elif choice == "4":
                 service_menu()
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             print("操作失败：" + (str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__))

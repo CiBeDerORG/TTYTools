@@ -137,6 +137,21 @@ def repository_identity():
     return {"uuid": info["VolumeUUID"], "relative": str(root.relative_to(mount))}
 
 
+def configured_repository():
+    """Resolve the configured repository for display without mounting a disk."""
+    saved = common.configured_path(common.REPOSITORY_CONFIG)
+    if saved is None or saved.parts[:2] != ("/", "Volumes"):
+        return saved
+
+    # A different disk may now have the same name. Verify the saved identity.
+    record = read_json(common.REPOSITORY_CONFIG.with_suffix(".volume.json"))
+    if (not isinstance(record, dict) or record.get("saved_path") != str(saved)
+            or not isinstance(record.get("uuid"), str) or not record["uuid"]
+            or record.get("relative") != str(Path(*saved.parts[3:]))):
+        return None
+    return mounted_repository(record, mount_if_needed=False)
+
+
 def mounted_repository(identity, mount_if_needed=True):
     pub = publish_module()
     info = pub.diskutil_plist("info", "-plist", identity["uuid"])

@@ -101,7 +101,11 @@ After setup, use menu item **7. Test local SMB login** to validate the current a
 
 ## Model downloading (aria2)
 
-Open **2. Model management → 2. Model downloading**. Choose **1. 语言模型下载** for GGUF and MLX language models or **2. 视觉模型下载** for image generation and editing. Both menus offer Hugging Face search (1) and repository URLs or IDs (2). **3. 下载任务管理** lets you pause, resume, retry or cancel downloads. Under **4. aria2 服务管理**, choose **1** to install or start aria2 and **5. 下载配置** to manage the download source, concurrency, rate limit, RPC port and Hugging Face token.
+Open **2. Model management → 2. Model downloading**. Choose **1. 语言模型下载** for GGUF and MLX language models or **2. 视觉模型下载** for image generation and editing. Both menus offer Hugging Face search (1) and repository URLs or IDs (2).
+
+Open **下载任务管理** from **1. 语言模型下载 → 5** or **2. 视觉模型下载 → 6** to pause, resume, retry or cancel downloads in the shared queue. The header shows total, used and available space on the download repository’s drive, even when the queue is empty. Press **R** to refresh.
+
+From the model downloading menu, open **3. aria2 服务管理**. Choose **1** to install or start aria2 and **5. 下载配置** to manage the download source, concurrency, rate limit, RPC port and Hugging Face token.
 
 Under **2. 视觉模型下载**, recommended models (3) offers complete MFLUX downloads and a guided Omni selection. Custom combinations (4) and shared component management (5) work with individual image components.
 
@@ -127,7 +131,7 @@ Use **2 → 3 → 1–5** from the download menu. Select a model and a precision
 
 Search and direct repository URLs also recognize compatible multi-component Safetensors pipelines. A single task preserves component paths such as `transformer/0.safetensors` and `vae/0.safetensors`, along with the text encoder, tokenizer, configuration and shard indexes. Remote scripts, pickle weights and sample images are skipped. The displayed size measures files on disk. Memory requirements depend on the inference engine and image settings.
 
-Resume or retry under **3. Download tasks**. Image tasks verify the pinned files and indexes before moving the complete directory into `<external-repository>/<author>/<model>/IMAGE-Q8/` (or the detected precision, with `IMAGE` for unspecified precision). An already verified copy is reused. A conflicting or incomplete final directory is left untouched for manual review. Repository management can list, check and copy these models. The Splash launch menu skips them and their text encoders. Image generation requires a separate compatible engine. GGUF vision projectors (`mmproj`) remain available via the primary model's download options.
+Resume or retry under **2. 视觉模型下载 → 6. 下载任务管理**. Image tasks verify the pinned files and indexes before moving the complete directory into `<external-repository>/<author>/<model>/IMAGE-Q8/` (or the detected precision, with `IMAGE` for unspecified precision). An already verified copy is reused. A conflicting or incomplete final directory is left untouched for manual review. Repository management can list, check and copy these models. The Splash launch menu skips them and their text encoders. Image generation requires a separate compatible engine. GGUF vision projectors (`mmproj`) remain available via the primary model's download options.
 
 ### MFLUX service management
 
