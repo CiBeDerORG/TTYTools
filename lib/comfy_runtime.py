@@ -1,4 +1,4 @@
-"""Install an isolated ComfyUI release and build a localhost-only server command."""
+"""Install an isolated ComfyUI release and build its headless server command."""
 import json
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ from urllib.request import urlopen
 
 import mflux_models
 
+LISTEN_HOST = "0.0.0.0"
 ROOT = Path.home() / ".local/share/ttytools/comfyui"
 SOURCE = ROOT / "ComfyUI"
 PYTHON = ROOT / "venv/bin/python"
@@ -132,6 +133,6 @@ def command(port: int) -> list[str]:
     main = SOURCE / "main.py"
     for path in (INPUT_DIR, OUTPUT_DIR):
         path.mkdir(parents=True, exist_ok=True)
-    return [str(PYTHON), str(main), "--listen", "127.0.0.1", "--port", str(port),
+    return [str(PYTHON), str(main), "--listen", LISTEN_HOST, "--port", str(port),
             "--disable-auto-launch", "--cache-none", "--output-directory", str(OUTPUT_DIR),
             "--input-directory", str(INPUT_DIR), *_model_paths()]

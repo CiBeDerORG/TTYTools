@@ -71,12 +71,12 @@ class ComfyRuntimeTests(unittest.TestCase):
         git.assert_called_with("checkout", "--detach", "--no-overwrite-ignore", "refs/tags/v0.50.0")
         self.assertEqual(self.run.call_count, 1)
 
-    def test_command_requires_install_and_binds_only_loopback(self):
+    def test_command_requires_install_and_listens_on_all_ipv4_interfaces(self):
         with self.assertRaises(RuntimeError):
             runtime.command(8188)
         self.installed()
         self.assertEqual(runtime.command(8188), [
-            str(runtime.PYTHON), str(runtime.SOURCE / "main.py"), "--listen", "127.0.0.1", "--port", "8188",
+            str(runtime.PYTHON), str(runtime.SOURCE / "main.py"), "--listen", "0.0.0.0", "--port", "8188",
             "--disable-auto-launch", "--cache-none", "--output-directory", str(runtime.OUTPUT_DIR),
             "--input-directory", str(runtime.INPUT_DIR)])
         self.assertTrue(runtime.INPUT_DIR.is_dir() and runtime.OUTPUT_DIR.is_dir())

@@ -181,7 +181,9 @@ The listener is off by default. TTYTools saves the Mac’s address and a salted 
 
 ### Headless ComfyUI
 
-Open **2. 模型管理 → 6. ComfyUI 服务管理（纯后台）** from a Mac terminal or an SSH session. The managed server listens only on **http://127.0.0.1:8188**. It runs the [official ComfyUI source release](https://github.com/Comfy-Org/ComfyUI/releases/latest) in a detached session with `--disable-auto-launch` and `--cache-none`. No desktop app, browser or remote desktop session is required.
+Open **2. 模型管理 → 6. ComfyUI 服务管理（纯后台）** from a Mac terminal or an SSH session. TTYTools runs the [official ComfyUI source release](https://github.com/Comfy-Org/ComfyUI/releases/latest) in the background with `--listen 0.0.0.0 --port 8188 --disable-auto-launch --cache-none`. The toolbox uses `127.0.0.1:8188` for local queue and workflow requests.
+
+**Windows browser access** — Open `http://<Mac-LAN-IP>:8188/` on the same network. Option **3** shows the Mac’s address when available from SSH. After updating an existing installation, let all workflows finish and choose **7. 重启 ComfyUI** once to apply the new listen address. The Web UI and API accept connections on every IPv4 interface without an API key. Anyone who can reach the port can submit workflows. Use a trusted network and keep port 8188 off the public internet.
 
 1. Choose **5. 安装 / 升级**. This installs the latest official stable tag and a separate uv Python 3.12 environment in `~/.local/share/ttytools/comfyui/`. Stop ComfyUI before upgrading. Model weights and custom nodes are separate downloads.
 2. Choose **1. 启动** and **3. 查看运行状态**. The first start can take time. **4** follows `~/Library/Logs/TTYTools/comfyui.log`. Ctrl+C stops following the log. **2** stops the managed process and **7** restarts it after confirmation. The service does not start on reboot.

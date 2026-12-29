@@ -1,6 +1,7 @@
-"""TTYTools menu for ComfyUI running without a desktop or browser."""
+"""TTYTools menu for ComfyUI running without a local desktop."""
 from __future__ import annotations
 
+from ipaddress import IPv4Address
 import os
 from pathlib import Path
 import subprocess
@@ -13,6 +14,23 @@ import comfy_workflow as workflow
 import image_engine
 
 ADDRESS = f"http://{service.HOST}:{service.PORT}"
+
+
+def show_web_address(state):
+    if state.get("listen") != runtime.LISTEN_HOST:
+        print("当前服务仅允许本机访问。请等队列清空后选择 7 重启，启用局域网访问。")
+        return
+    # SSH_CONNECTION records the Mac's address in the third field.
+    ssh = os.environ.get("SSH_CONNECTION", "").split()
+    host = "<Mac 局域网 IP>"
+    if len(ssh) == 4:
+        try:
+            ip = IPv4Address(ssh[2])
+            if ip.is_private and not (ip.is_loopback or ip.is_unspecified or ip.is_reserved):
+                host = str(ip)
+        except ValueError:
+            pass
+    print(f"局域网浏览器：http://{host}:{service.PORT}")
 
 
 def start():
@@ -38,6 +56,7 @@ def start():
         if state and state["supervisor"] == proc.pid:
             if state["state"] == "running":
                 print(f"ComfyUI 已在后台就绪 · PID {state['pid']} · {ADDRESS}")
+                show_web_address(state)
                 return
             if time.monotonic() - started >= 2:
                 print(f"ComfyUI 已转入后台，{service.PHASES[state['state']]}。选择 3 查看状态。")
@@ -86,6 +105,7 @@ def status():
     else:
         print(f"ComfyUI {service.PHASES[state['state']]} · {ADDRESS} · PID {state['pid'] or '—'}")
         if state["state"] == "running":
+            show_web_address(state)
             if image_engine.held(image_engine.MFLUX_WAITING):
                 print("MFLUX 正在等待，工作流队列清空后 ComfyUI 将自动退出。")
             running, pending = workflow.queue_counts()
@@ -142,7 +162,8 @@ def comfy_service_menu():
                "5": install, "6": submit, "7": restart, "8": history}
     while True:
         print("\n========== ComfyUI 服务管理 ==========")
-        print(f"纯后台 · {ADDRESS} · 与 MFLUX 串行推理")
+        print(f"本机 {ADDRESS} · 与 MFLUX 串行推理")
+        print(f"启动时监听 {runtime.LISTEN_HOST}:{service.PORT} · 网页和 API 无需密钥，仅限可信网络")
         print("  1. 启动 ComfyUI")
         print("  2. 停止 ComfyUI")
         print("  3. 查看运行状态")

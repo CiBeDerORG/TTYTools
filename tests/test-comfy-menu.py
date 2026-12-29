@@ -38,6 +38,20 @@ class ComfyMenuTests(unittest.TestCase):
         status.assert_called_once()
         self.assertIn("6. ComfyUI 服务管理", self.out.getvalue())
         self.assertIn("127.0.0.1:8188", self.out.getvalue())
+        self.assertIn("0.0.0.0:8188", self.out.getvalue())
+
+    def test_status_shows_mac_address_and_distinguishes_an_old_server(self):
+        with patch.dict(menu.os.environ, SSH_CONNECTION="192.168.1.2 55000 192.168.1.7 22"), \
+                patch.object(service, "current", return_value=self.state), \
+                patch.object(menu.workflow, "queue_counts", return_value=(0, 0)):
+            menu.status()
+            self.assertIn("选择 7 重启", self.out.getvalue())
+            self.assertNotIn("192.168.1.7", self.out.getvalue())
+            self.state["listen"] = "0.0.0.0"
+            menu.status()
+        self.assertIn("http://192.168.1.7:8188", self.out.getvalue())
+        self.assertNotIn("http://0.0.0.0", self.out.getvalue())
+        self.assertNotIn("192.168.1.2", self.out.getvalue())
 
     def test_stale_state_and_unrelated_listener_are_never_controlled(self):
         service.write_record(service.STATE, '{"state":"running","instance":"stale","pid":13}')

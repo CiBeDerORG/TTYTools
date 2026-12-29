@@ -18,7 +18,7 @@ from pathlib import Path
 home = Path.home()
 (home / "launched").touch()
 args = sys.argv[1:]
-assert args[args.index("--listen") + 1] == "127.0.0.1"
+assert args[args.index("--listen") + 1] == "0.0.0.0"
 assert args[args.index("--port") + 1] == str(port)
 assert "--disable-auto-launch" in args and "--cache-none" in args
 
@@ -39,6 +39,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *_):
         pass
 
+# Keep this test double local even though the real launch command enables LAN access.
 with HTTPServer(("127.0.0.1", port), Handler) as server:
     (home / "comfy-pid").write_text(str(os.getpid()))
     server.timeout = 0.05

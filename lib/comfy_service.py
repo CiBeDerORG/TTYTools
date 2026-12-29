@@ -1,4 +1,4 @@
-"""Detached supervisor for the native loopback ComfyUI server on macOS."""
+"""Detached supervisor for the native ComfyUI server on macOS."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,7 @@ import comfy_workflow
 import image_engine
 from model_repository import CONFIG_DIR
 
-HOST, PORT = "127.0.0.1", 8188
+HOST, PORT = "127.0.0.1", 8188  # Local probes stay on loopback regardless of the listen address.
 ROOT = CONFIG_DIR / "comfyui"
 CONTROL = ROOT / "controller.lock"
 SUBMISSION = ROOT / "submit.lock"
@@ -87,10 +87,11 @@ class Supervisor:
         if name == self.last_phase:
             return
         state = {"state": name, "instance": self.instance, "supervisor": os.getpid(),
-                 "pid": self.child.pid if self.child else None, "port": self.port}
+                 "pid": self.child.pid if self.child else None, "port": self.port,
+                 "listen": comfy_runtime.LISTEN_HOST}
         write_record(STATE, json.dumps(state))
         self.last_phase = name
-        log(f"ComfyUI {PHASES[name]} · {HOST}:{self.port}")
+        log(f"ComfyUI {PHASES[name]} · {comfy_runtime.LISTEN_HOST}:{self.port}")
 
     def signal_stop(self, *_):
         self.stopping = True
