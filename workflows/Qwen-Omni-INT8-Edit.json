@@ -1,0 +1,942 @@
+{
+  "id": "6cae14df-5304-52af-a611-18a38813bf49",
+  "revision": 0,
+  "last_node_id": 16,
+  "last_link_id": 23,
+  "nodes": [
+    {
+      "id": 10,
+      "type": "UNETLoader",
+      "title": "Omni v0.2  ·  INT8 ConvRot",
+      "pos": [
+        0,
+        0
+      ],
+      "size": [
+        480,
+        94
+      ],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            1
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "UNETLoader"
+      },
+      "widgets_values": [
+        "qwen-image-2.1-omni-v0.2-INT8-ConvRot-comfy.safetensors",
+        "default"
+      ],
+      "color": "#283c54",
+      "bgcolor": "#1c2b3b"
+    },
+    {
+      "id": 3,
+      "type": "CLIPLoader",
+      "title": "Qwen3-VL 8B  ·  INT8 ConvRot",
+      "pos": [
+        0,
+        166
+      ],
+      "size": [
+        480,
+        126
+      ],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "CLIP",
+          "type": "CLIP",
+          "links": [
+            9
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "CLIPLoader"
+      },
+      "widgets_values": [
+        "qwen3vl_8b_int8_convrot.safetensors",
+        "qwen_image",
+        "default"
+      ],
+      "color": "#283c54",
+      "bgcolor": "#1c2b3b"
+    },
+    {
+      "id": 4,
+      "type": "VAELoader",
+      "title": "Qwen Image 2.1  ·  VAE",
+      "pos": [
+        0,
+        362
+      ],
+      "size": [
+        480,
+        68
+      ],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "VAE",
+          "type": "VAE",
+          "links": [
+            11,
+            22
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAELoader"
+      },
+      "widgets_values": [
+        "qwen_image_2.1_vae_bf16.safetensors"
+      ],
+      "color": "#283c54",
+      "bgcolor": "#1c2b3b"
+    },
+    {
+      "id": 12,
+      "type": "QwenImage21Cache",
+      "title": "Qwen Image 2.1  ·  缓存",
+      "pos": [
+        560,
+        0
+      ],
+      "size": [
+        280,
+        110
+      ],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 1
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            12
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "QwenImage21Cache"
+      },
+      "widgets_values": [
+        "auto",
+        "default"
+      ]
+    },
+    {
+      "id": 1,
+      "type": "LoadImage",
+      "title": "①  上传参考图",
+      "pos": [
+        0,
+        510
+      ],
+      "size": [
+        400,
+        388
+      ],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            2,
+            4
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "MASK",
+          "type": "MASK",
+          "links": [
+            3
+          ],
+          "slot_index": 1
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "LoadImage"
+      },
+      "widgets_values": [
+        "",
+        "image"
+      ],
+      "color": "#244943",
+      "bgcolor": "#172f2e"
+    },
+    {
+      "id": 2,
+      "type": "JoinImageWithAlpha",
+      "title": "保留透明通道",
+      "pos": [
+        480,
+        545
+      ],
+      "size": [
+        245,
+        74
+      ],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 2
+        },
+        {
+          "name": "alpha",
+          "type": "MASK",
+          "link": 3
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            10
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "JoinImageWithAlpha"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 6,
+      "type": "GetImageSize",
+      "title": "参考图尺寸",
+      "pos": [
+        480,
+        735
+      ],
+      "size": [
+        245,
+        115
+      ],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "image",
+          "type": "IMAGE",
+          "link": 4
+        }
+      ],
+      "outputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "links": [
+            5,
+            7
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "links": [
+            6,
+            8
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "batch_size",
+          "type": "INT",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "GetImageSize"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 7,
+      "type": "ComfyMathExpression",
+      "title": "按原图比例计算宽度  ·  32 对齐",
+      "pos": [
+        800,
+        690
+      ],
+      "size": [
+        360,
+        180
+      ],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 5
+        },
+        {
+          "name": "values.b",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 6
+        },
+        {
+          "name": "values.c",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 0
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            13,
+            14
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "32 * round(16 * sqrt(1 * min(4, max(0.25, a / b))))"
+      ]
+    },
+    {
+      "id": 8,
+      "type": "ComfyMathExpression",
+      "title": "按原图比例计算高度  ·  32 对齐",
+      "pos": [
+        800,
+        940
+      ],
+      "size": [
+        360,
+        180
+      ],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "values.a",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 7
+        },
+        {
+          "name": "values.b",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": 8
+        },
+        {
+          "name": "values.c",
+          "type": "FLOAT,INT,BOOLEAN",
+          "link": null
+        }
+      ],
+      "outputs": [
+        {
+          "name": "FLOAT",
+          "type": "FLOAT",
+          "links": [],
+          "slot_index": 0
+        },
+        {
+          "name": "INT",
+          "type": "INT",
+          "links": [
+            15,
+            16
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "BOOL",
+          "type": "BOOLEAN",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ComfyMathExpression"
+      },
+      "widgets_values": [
+        "32 * round(16 * sqrt(1 / min(4, max(0.25, a / b))))"
+      ]
+    },
+    {
+      "id": 5,
+      "type": "TextEncodeQwenImage21",
+      "title": "②  编辑指令  ·  上栏填写希望改变的内容",
+      "pos": [
+        800,
+        234
+      ],
+      "size": [
+        410,
+        336
+      ],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "clip",
+          "type": "CLIP",
+          "link": 9
+        },
+        {
+          "name": "images.image_1",
+          "type": "IMAGE",
+          "link": 10
+        },
+        {
+          "name": "images.image_2",
+          "type": "IMAGE",
+          "link": null
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 11
+        }
+      ],
+      "outputs": [
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "links": [
+            18
+          ],
+          "slot_index": 0
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "links": [
+            19
+          ],
+          "slot_index": 1
+        },
+        {
+          "name": "latent",
+          "type": "LATENT",
+          "links": [],
+          "slot_index": 2
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "TextEncodeQwenImage21"
+      },
+      "widgets_values": [
+        "保留主体的造型、位置和原有构图，把背景换成清晨的竹林，薄雾中透出柔和的金色阳光，让光线和阴影自然融合。",
+        "",
+        512
+      ],
+      "color": "#244943",
+      "bgcolor": "#172f2e"
+    },
+    {
+      "id": 9,
+      "type": "EmptyLatentImage",
+      "title": "单张画布",
+      "pos": [
+        1230,
+        750
+      ],
+      "size": [
+        300,
+        128
+      ],
+      "flags": {},
+      "order": 10,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "width",
+          "type": "INT",
+          "link": 13,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": 15,
+          "widget": {
+            "name": "height"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            20
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "EmptyLatentImage"
+      },
+      "widgets_values": [
+        512,
+        512,
+        1
+      ]
+    },
+    {
+      "id": 13,
+      "type": "ModelSamplingFlux",
+      "title": "Omni  ·  采样偏移",
+      "pos": [
+        1230,
+        0
+      ],
+      "size": [
+        320,
+        175
+      ],
+      "flags": {},
+      "order": 11,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 12
+        },
+        {
+          "name": "width",
+          "type": "INT",
+          "link": 14,
+          "widget": {
+            "name": "width"
+          }
+        },
+        {
+          "name": "height",
+          "type": "INT",
+          "link": 16,
+          "widget": {
+            "name": "height"
+          }
+        }
+      ],
+      "outputs": [
+        {
+          "name": "MODEL",
+          "type": "MODEL",
+          "links": [
+            17
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "ModelSamplingFlux"
+      },
+      "widgets_values": [
+        0.693548387096774,
+        0.5,
+        512,
+        512
+      ]
+    },
+    {
+      "id": 14,
+      "type": "KSampler",
+      "title": "ER SDE  ·  35 步  ·  CFG 5",
+      "pos": [
+        1300,
+        295
+      ],
+      "size": [
+        315,
+        295
+      ],
+      "flags": {},
+      "order": 12,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "model",
+          "type": "MODEL",
+          "link": 17
+        },
+        {
+          "name": "positive",
+          "type": "CONDITIONING",
+          "link": 18
+        },
+        {
+          "name": "negative",
+          "type": "CONDITIONING",
+          "link": 19
+        },
+        {
+          "name": "latent_image",
+          "type": "LATENT",
+          "link": 20
+        }
+      ],
+      "outputs": [
+        {
+          "name": "LATENT",
+          "type": "LATENT",
+          "links": [
+            21
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "KSampler"
+      },
+      "widgets_values": [
+        20261230,
+        "randomize",
+        35,
+        5,
+        "er_sde",
+        "simple",
+        1
+      ]
+    },
+    {
+      "id": 15,
+      "type": "VAEDecode",
+      "title": "VAE 解码",
+      "pos": [
+        1690,
+        85
+      ],
+      "size": [
+        235,
+        65
+      ],
+      "flags": {},
+      "order": 13,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "samples",
+          "type": "LATENT",
+          "link": 21
+        },
+        {
+          "name": "vae",
+          "type": "VAE",
+          "link": 22
+        }
+      ],
+      "outputs": [
+        {
+          "name": "IMAGE",
+          "type": "IMAGE",
+          "links": [
+            23
+          ],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "VAEDecode"
+      },
+      "widgets_values": []
+    },
+    {
+      "id": 16,
+      "type": "SaveImage",
+      "title": "编辑结果  ·  自动保存",
+      "pos": [
+        1690,
+        267
+      ],
+      "size": [
+        376,
+        475
+      ],
+      "flags": {},
+      "order": 14,
+      "mode": 0,
+      "inputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "link": 23
+        }
+      ],
+      "outputs": [
+        {
+          "name": "images",
+          "type": "IMAGE",
+          "links": [],
+          "slot_index": 0
+        }
+      ],
+      "properties": {
+        "Node name for S&R": "SaveImage"
+      },
+      "widgets_values": [
+        "Qwen-Omni/Edit"
+      ],
+      "color": "#594324",
+      "bgcolor": "#362c20"
+    }
+  ],
+  "links": [
+    [
+      1,
+      10,
+      0,
+      12,
+      0,
+      "MODEL"
+    ],
+    [
+      2,
+      1,
+      0,
+      2,
+      0,
+      "IMAGE"
+    ],
+    [
+      3,
+      1,
+      1,
+      2,
+      1,
+      "MASK"
+    ],
+    [
+      4,
+      1,
+      0,
+      6,
+      0,
+      "IMAGE"
+    ],
+    [
+      5,
+      6,
+      0,
+      7,
+      0,
+      "INT"
+    ],
+    [
+      6,
+      6,
+      1,
+      7,
+      1,
+      "INT"
+    ],
+    [
+      7,
+      6,
+      0,
+      8,
+      0,
+      "INT"
+    ],
+    [
+      8,
+      6,
+      1,
+      8,
+      1,
+      "INT"
+    ],
+    [
+      9,
+      3,
+      0,
+      5,
+      0,
+      "CLIP"
+    ],
+    [
+      10,
+      2,
+      0,
+      5,
+      1,
+      "IMAGE"
+    ],
+    [
+      11,
+      4,
+      0,
+      5,
+      3,
+      "VAE"
+    ],
+    [
+      12,
+      12,
+      0,
+      13,
+      0,
+      "MODEL"
+    ],
+    [
+      13,
+      7,
+      1,
+      9,
+      0,
+      "INT"
+    ],
+    [
+      14,
+      7,
+      1,
+      13,
+      1,
+      "INT"
+    ],
+    [
+      15,
+      8,
+      1,
+      9,
+      1,
+      "INT"
+    ],
+    [
+      16,
+      8,
+      1,
+      13,
+      2,
+      "INT"
+    ],
+    [
+      17,
+      13,
+      0,
+      14,
+      0,
+      "MODEL"
+    ],
+    [
+      18,
+      5,
+      0,
+      14,
+      1,
+      "CONDITIONING"
+    ],
+    [
+      19,
+      5,
+      1,
+      14,
+      2,
+      "CONDITIONING"
+    ],
+    [
+      20,
+      9,
+      0,
+      14,
+      3,
+      "LATENT"
+    ],
+    [
+      21,
+      14,
+      0,
+      15,
+      0,
+      "LATENT"
+    ],
+    [
+      22,
+      4,
+      0,
+      15,
+      1,
+      "VAE"
+    ],
+    [
+      23,
+      15,
+      0,
+      16,
+      0,
+      "IMAGE"
+    ]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "ds": {
+      "scale": 0.55,
+      "offset": [
+        125,
+        245
+      ]
+    }
+  },
+  "version": 0.4
+}

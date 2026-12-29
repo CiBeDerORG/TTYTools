@@ -129,6 +129,17 @@ At the preview, enter a row number to replace a component, **A** to add from ano
 
 Each missing component becomes one resumable aria2 task. Verified files are shared across combinations. A second selection of the same pinned component reuses its existing task. A conflicting file or incomplete component directory stops the import without overwriting data. The component library lives in `<external-repository>/Image/` with role folders such as `diffusion_models/`, `text_encoders/`, `vae/`, `loras/` and `workflows/`. The `manifests/` directory records confirmed selections, including pending ones. **2 → 5** lists file status, reference counts and disk usage, verifies hashes on request and can requeue missing components from the pinned revisions. Deleting a download task leaves shared files and combination records intact. These files are excluded from Splash launch and draft discovery.
 
+#### Omni v0.2 INT8 ConvRot in the ComfyUI browser
+
+Open [ComfyUI](#headless-comfyui) and drag either canvas JSON onto the page. Save it with **Ctrl+S** to reopen it from **Workflows** (`W`). These examples use built-in nodes and the [Omni v0.2 standard settings](https://huggingface.co/chatrlabs/Qwen-Image-2.1-Uncensored-Omni-Quantized) of 35 steps, CFG 5, `er_sde` and `simple`. Choose the **INT8 ConvRot** transformer when downloading this combination.
+
+| Workflow | To run |
+| --- | --- |
+| [Text to image](workflows/Qwen-Omni-INT8-T2I.json) | Replace the text in the upper prompt field and click **Run**. Width and height start at 512 and can be changed in multiples of 32. |
+| [Reference image editing](workflows/Qwen-Omni-INT8-Edit.json) | Upload a reference image, describe the change in the upper prompt field and click **Run**. Output follows the input aspect ratio within 1:4 to 4:1, rounded to multiples of 32 at about 512 × 512 pixels. |
+
+Both canvases select `qwen-image-2.1-omni-v0.2-INT8-ConvRot-comfy.safetensors`, `qwen3vl_8b_int8_convrot.safetensors` and `qwen_image_2.1_vae_bf16.safetensors`. TTYTools saves the results in `~/AI/outputs/comfyui/Qwen-Omni/` on the Mac. For terminal submission, export the canvas in API format first.
+
 ### Complete MFLUX downloads
 
 Use **2 → 3 → 1–5** from the download menu. Select a model and a precision, then review the file count, download size, available disk space and destination before confirming. Enter accepts the default precision. The shortcuts use these [mflux-community](https://huggingface.co/mflux-community) repositories with Q3, Q4, Q5, Q6, Q8 or BF16 weights.
