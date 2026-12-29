@@ -432,8 +432,8 @@ import re
 import sys
 import urllib.parse
 import urllib.request
-from model_download_hf import is_main_gguf, collision_suffix
-from splash_dependencies import looks_like_draft
+from model_download_hf import is_image_folder, is_main_gguf, collision_suffix
+from splash_dependencies import excluded_splash_path, has_excluded_link, looks_like_draft
 
 # This Python program is supplied through a shell heredoc, so sys.stdin contains
 # the Python source rather than the user's terminal. Read interactive answers
@@ -496,7 +496,7 @@ def gguf_identity(filename):
 
 
 def gguf_target_identity(model_path):
-    if not model_path:
+    if not model_path or excluded_splash_path(model_path):
         return None
     model_path = os.path.abspath(os.path.expanduser(model_path))
     directory = model_path
@@ -725,6 +725,8 @@ def save(model, model_dir=""):
 def local_id(path):
     """Return a stable API model name that always retains a GGUF quantization suffix."""
     path = os.path.abspath(os.path.expanduser(path))
+    if excluded_splash_path(path) or is_image_folder(path) or is_image_folder(os.path.dirname(path)):
+        raise ValueError("图片生成模型、共享组件或暂存文件不能作为 Splash 主模型启动")
     variant = None
     model_name = ""
     target_dir = path
@@ -741,6 +743,8 @@ def local_id(path):
         except OSError as exc:
             raise ValueError(f"无法读取模型目录：{path}（{exc}）") from exc
 
+        if has_excluded_link(path, files):
+            raise ValueError("模型目录引用图片组件或暂存文件")
         # MLX directories use their directory name and are not GGUF quantizations.
         is_mlx = "config.json" in files and any(name.endswith(".safetensors") for name in files)
         if is_mlx:
@@ -755,6 +759,8 @@ def local_id(path):
                 )
             if identities:
                 model_name, variant = next(iter(identities))
+            elif any(name.lower().endswith(".gguf") for name in files):
+                raise ValueError("该目录没有可启动的 GGUF 主模型")
             else:
                 model_name = os.path.basename(os.path.normpath(path))
     else:
@@ -823,7 +829,7 @@ def scan_local_models():
     # Dedupe by logical model + quantization, not physical path or shard filename.
     # This collapses split GGUF shards and identical oMLX/Splash cache copies.
     candidates_by_key = {}
-    prune = {".git", ".locks", "blobs", "refs", "datasets", "__pycache__", ".cache"}
+    prune = {".git", ".locks", "blobs", "refs", "datasets", "__pycache__", ".cache", ".ttytools-downloads", "image"}
     excluded_parts = {"mtp", "dflash", "draft", "drafts", ".drafts"}
     draft_keys = {key for files in app_model_files.values() if (key := path_key(files.get("draft")))}
 
@@ -832,6 +838,8 @@ def scan_local_models():
         return any(part in excluded_parts for part in parts)
 
     for source_name, root in roots:
+        if excluded_splash_path(root) or is_image_folder(os.path.dirname(os.path.normpath(root))):
+            continue
         is_file = os.path.isfile(root)
         if source_name == "Splash.app" and is_file:
             entries = [(os.path.dirname(root), [], [os.path.basename(root)])]
@@ -840,10 +848,11 @@ def scan_local_models():
         else:
             continue
         for current, dirs, files in entries:
-            if ignored_path(current):
+            if ignored_path(current) or is_image_folder(current, dirs + files):
                 dirs[:] = []
                 continue
-            dirs[:] = [d for d in dirs if d.lower() not in prune]
+            dirs[:] = [d for d in dirs if d.lower() not in prune
+                       and not d.startswith((".incoming-", ".backup-", ".repair-"))]
             if source_name in ("Splash.app", "同模型量化"):
                 dirs[:] = []
             depth = os.path.relpath(current, root).count(os.sep)
@@ -851,6 +860,8 @@ def scan_local_models():
                 dirs[:] = []
                 continue
 
+            if has_excluded_link(current, files):
+                continue
             # MLX model directory. Explicitly skip draft/MTP directories above.
             if "config.json" in files and any(f.endswith(".safetensors") for f in files):
                 dirs[:] = []
@@ -1015,7 +1026,7 @@ def hf_search():
             continue
         siblings = item.get("siblings") or []
         filenames = [x.get("rfilename", "") for x in siblings]
-        ggufs = [x for x in filenames if x.lower().endswith(".gguf") and "mmproj" not in x.lower()]
+        ggufs = [x for x in filenames if is_main_gguf(x)]
         tags = [str(x).lower() for x in (item.get("tags") or [])]
         library = str(item.get("library_name") or "").lower()
         if ggufs:

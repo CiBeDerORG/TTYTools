@@ -75,6 +75,9 @@ jobs:
           sudo apt-get install -y aria2
           python3 -m py_compile lib/model-download.py lib/model_download_hf.py lib/model_download_queue.py tests/test-model-download.py
           python3 tests/test-model-download.py
+          for test in tests/test-image-*.py; do
+            python3 "$test"
+          done
       - name: Test disk analysis helpers
         run: |
           python3 -m py_compile lib/disk-analysis.py tests/test-disk-analysis.py

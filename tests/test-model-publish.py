@@ -15,6 +15,107 @@ SPEC.loader.exec_module(model_publish)
 
 
 class ModelPublishTests(unittest.TestCase):
+    @staticmethod
+    def make_image_model(folder):
+        for component in ("transformer", "vae", "text_encoder"):
+            directory = folder / component
+            directory.mkdir(parents=True)
+            (directory / "model.safetensors").write_bytes(b"weights")
+            (directory / "config.json").write_text('{"model_type": "test"}')
+        (folder / "tokenizer").mkdir()
+        (folder / "tokenizer/tokenizer.json").write_text("{}")
+
+    def test_image_model_is_listed_and_copyable_but_excluded_from_splash(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp).resolve()
+            repo, local = base / "repo", base / "local"
+            image = repo / "owner/pipeline/IMAGE-Q8"
+            self.make_image_model(image)
+            (image / "config.json").write_text('{"model_type":"dflash"}')
+            with patch.object(model_publish.shutil, "which", return_value=None):
+                copied = model_publish.copy_quantization(image, repo, local)
+            self.assertEqual(copied, local / image.relative_to(repo))
+            output = StringIO()
+            with patch.object(model_publish, "local_models_dir", return_value=local), \
+                    patch.object(model_publish, "active_repository", return_value=repo), \
+                    patch.object(model_publish, "select_number") as select, \
+                    redirect_stdout(output):
+                self.assertEqual(model_publish.show_repo_models(repo), [image.parent])
+                model_publish.check_repository_models()
+                model_publish.publish_model(base / "start-splash.sh")
+            select.assert_not_called()
+            self.assertEqual(output.getvalue().count("图片生成 · IMAGE-Q8"), 2)
+            self.assertIn("[已装载 1/1]", output.getvalue())
+            self.assertIn("[正常] owner/pipeline", output.getvalue())
+            self.assertEqual(model_publish.available_quantizations(local, repo), [])
+            self.assertEqual(model_publish.dependencies.available_drafts(repo), [])
+            for root in (repo, local, image, image / "text_encoder"):
+                self.assertEqual(model_publish.scan_targets(root), [])
+
+    def test_image_integrity_includes_nested_index_and_partial_images_are_not_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            image = root / "owner/pipeline/IMAGE"
+            self.make_image_model(image)
+            index = image / "transformer/model.safetensors.index.json"
+            index.write_text('{"weight_map":{"x":"missing.safetensors"}}')
+            issues = model_publish.check_model_folder(image)
+            self.assertTrue(any("missing.safetensors" in issue for issue in issues), issues)
+            partial = root / "owner/pipeline/IMAGE-Q4"
+            partial.mkdir()
+            (image / "text_encoder").rename(partial / "text_encoder")
+            self.assertFalse(model_publish.valid_quantization(partial))
+            for stage in (root / ".ttytools-downloads/task", partial.parent / ".repair-IMAGE-Q4"):
+                encoder = stage / "text_encoder"
+                encoder.mkdir(parents=True)
+                (encoder / "model.safetensors").write_bytes(b"partial")
+                (encoder / "config.json").write_text('{"model_type":"test"}')
+            self.assertEqual(model_publish.scan_targets(root), [])
+            self.assertEqual(model_publish.available_quantizations(root, None), [])
+
+    def test_unmarked_image_layout_does_not_hide_a_sibling_language_model(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            image = root / "owner/mixed/custom"
+            self.make_image_model(image)
+            llm = image.parent / "MLX"
+            llm.mkdir()
+            (llm / "model.safetensors").write_bytes(b"weights")
+            (llm / "config.json").write_text('{"model_type":"test"}')
+            self.assertEqual(model_publish.check_model_folder(image), [])
+            self.assertEqual([t["path"] for t in model_publish.scan_targets(root)], [str(llm)])
+            self.assertEqual([row[0] for row in model_publish.available_quantizations(root, None)],
+                             [llm.relative_to(root)])
+
+    def test_shared_library_and_staging_are_never_splash_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp).resolve()
+            gguf = repo / "Image/diffusion_models/demo.gguf"
+            gguf.parent.mkdir(parents=True)
+            gguf.write_bytes(b"weights")
+            encoder = repo / "Image/text_encoders/clip"
+            encoder.mkdir(parents=True)
+            (encoder / "config.json").write_text('{"model_type":"test"}')
+            (encoder / "model.safetensors").write_bytes(b"weights")
+            stage = repo / ".ttytools-downloads/task"
+            stage.mkdir(parents=True)
+            (stage / "pending.gguf").write_bytes(b"pending")
+            alias = repo / "shortcut.gguf"
+            alias.symlink_to(gguf)
+            for path in (repo, gguf.parent, gguf, alias, encoder, stage, stage / "pending.gguf"):
+                self.assertEqual(model_publish.scan_targets(path), [], path)
+            self.assertEqual(model_publish.model_directories(repo), [])
+            self.assertEqual(model_publish.available_quantizations(repo, None), [])
+            self.assertEqual(model_publish.check_model_folder(stage), [])
+            legacy = repo / "author/omni/Q4_K_M"
+            legacy.mkdir(parents=True)
+            (legacy / "qwen-image-2.1-omni-v0.2-Q4_K_M.gguf").write_bytes(b"weight")
+            self.assertEqual(model_publish.available_quantizations(repo, None), [])
+            self.assertEqual(model_publish.scan_targets(repo), [])
+
     def test_internal_model_available_without_external_disk(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()

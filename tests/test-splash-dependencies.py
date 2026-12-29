@@ -89,6 +89,19 @@ class DraftTests(unittest.TestCase):
             self.assertEqual(deps.copy_external_draft(original, local, repo), copied)
             self.assertEqual(next(deps.managed_candidates(repo, local, external)), (copied, False))
 
+    def test_image_components_and_partial_downloads_are_never_drafts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = checkpoint(root / "Image/text_encoders" / ("DRAFT-" + "a" * 40))
+            stage = checkpoint(root / ".ttytools-downloads/task")
+            self.assertEqual(deps.available_drafts(root), [])
+            self.assertEqual(list(deps.managed_candidates("Image/text_encoders", root, None)), [])
+            with patch.object(deps, "splash_runtime") as runtime:
+                for path in (stage, image):
+                    self.assertFalse(deps.preflight("target", path)["ok"])
+                    self.assertFalse(deps.preflight(path)["ok"])
+                runtime.assert_not_called()
+
     def test_resolve_uses_cache_or_engine_selected_repository(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

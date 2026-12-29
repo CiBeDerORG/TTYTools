@@ -17,12 +17,12 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 import model_repository as common
 import splash_process
 import splash_dependencies as dependencies
-from model_download_hf import is_main_gguf
+from model_download_hf import check_image_folder, gguf_role, is_image_folder, is_main_gguf
 
 CONFIG_DIR = common.CONFIG_DIR
 REPOSITORY_CONFIG = common.REPOSITORY_CONFIG
@@ -32,7 +32,7 @@ DISKUTIL = "/usr/sbin/diskutil"
 DEFAULT_LOCAL_MODELS = common.DEFAULT_LOCAL_MODELS
 LOCAL_MODELS_CONFIG = common.LOCAL_MODELS_CONFIG
 PRUNE_DIRS = {
-    ".git", ".cache", ".locks", "blobs", "refs", "datasets",
+    ".git", ".cache", ".locks", ".ttytools-downloads", "blobs", "refs", "datasets", "image",
     "__pycache__", "draft", "drafts", ".drafts", "mtp", "dflash", "hub",
 }
 GGUF_QUANT = re.compile(
@@ -122,9 +122,11 @@ def _mlx_name(directory: Path) -> str | None:
     return directory.name
 
 
-def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
+def scan_targets(root: Path, max_depth: int = 10, *, allow_stage=False) -> list[dict[str, Any]]:
     """Find local GGUF/MLX targets. Split GGUF shards count as one target."""
     root = root.expanduser()
+    if dependencies.excluded_splash_path(root, allow_stage=allow_stage) or is_image_folder(root.parent):
+        return []
     if root.is_file():
         if not is_main_gguf(root.name):
             return []
@@ -145,15 +147,19 @@ def scan_targets(root: Path, max_depth: int = 10) -> list[dict[str, Any]]:
         except ValueError:
             dirs[:] = []
             continue
-        if depth > max_depth:
+        # A diffusion pipeline's text encoder can look exactly like a standalone MLX model.
+        if depth > max_depth or is_image_folder(current_path, dirs + files):
             dirs[:] = []
             continue
         dirs[:] = sorted(
             name for name in dirs
             if name.casefold() not in PRUNE_DIRS
+            and not name.startswith((".incoming-", ".backup-", ".repair-"))
             and not dependencies.is_draft_version(name)
             and not (current_path / name).is_symlink()
         )
+        if dependencies.has_excluded_link(current_path, files):
+            continue
 
         safetensors = sorted(
             name for name in files
@@ -232,7 +238,11 @@ def child_directories(repository: Path) -> list[Path]:
 
 def model_directories(repository: Path) -> list[Path]:
     models = []
+    if dependencies.excluded_splash_path(repository):
+        return models
     for author in child_directories(repository):
+        if author.name.casefold() == "image":
+            continue
         for model in child_directories(author):
             if dependencies.looks_like_draft(model):
                 continue
@@ -588,6 +598,11 @@ def quantization_entries(model: Path, repository: Path, local: Path) -> list[tup
     return sorted(entries, key=lambda item: (not item[1], item[0].name.casefold()))
 
 
+def _image_label(versions: Iterable[Path]) -> str:
+    names = [version.name for version in versions if is_image_folder(version)]
+    return f"  [图片生成 · {'、'.join(names)}]" if names else ""
+
+
 def show_repo_models(repository: Path) -> list[Path]:
     local = local_models_dir()
     try:
@@ -600,7 +615,8 @@ def show_repo_models(repository: Path) -> list[Path]:
             loaded = sum(state for _, state in versions)
             total = len(versions)
             rank = 0 if loaded == total else 1 if loaded else 2
-            rows.append((rank, folder, loaded, total))
+            label = _image_label(v for v, _ in versions)
+            rows.append((rank, folder, loaded, total, label))
         rows.sort(key=lambda row: (row[0], str(row[1].relative_to(repository)).casefold()))
     except OSError as exc:
         report_repository_access_error(repository, exc)
@@ -612,8 +628,8 @@ def show_repo_models(repository: Path) -> list[Path]:
     print(f"模型仓库：{repository}")
     print(f"内置模型目录：{local}")
     states = ("已装载", "部分装载", "未装载")
-    for index, (rank, folder, loaded, total) in enumerate(rows, 1):
-        print(f"  {index:2d}. {folder.relative_to(repository)}  [{states[rank]} {loaded}/{total}]")
+    for index, (rank, folder, loaded, total, label) in enumerate(rows, 1):
+        print(f"  {index:2d}. {folder.relative_to(repository)}{label}  [{states[rank]} {loaded}/{total}]")
     print("   0. 返回")
     return [row[1] for row in rows]
 
@@ -918,7 +934,7 @@ def launch_model(target: dict[str, Any], launcher: Path) -> None:
 
 
 def available_quantizations(local: Path, repository: Path | None) -> list[tuple[Path, Path | None, Path | None, str]]:
-    """Merge both libraries without scanning a model more than once per listing."""
+    """Merge the two libraries for Splash publication, excluding image pipelines."""
     rows = {}
     for root, side in ((local, 0), (repository, 1)):
         if root is None:
@@ -930,8 +946,15 @@ def available_quantizations(local: Path, repository: Path | None) -> list[tuple[
                 pair[side] = version
     result = []
     for relative, (internal, external) in rows.items():
+        if any(folder is not None and is_image_folder(folder) for folder in (internal, external)):
+            continue
         local_ok = internal is not None and valid_quantization(internal)
         external_ok = external is not None and valid_quantization(external)
+        if not local_ok and not external_ok and any(
+                p.suffix.casefold() == ".gguf" and gguf_role(p.name) == "image"
+                for folder in (internal, external) if folder is not None for p in folder.iterdir()):
+            # Older downloads placed standalone diffusion GGUF files alongside language models.
+            continue
         if local_ok:
             if external_ok:
                 state = "已装载" if is_loaded(external, internal) else "待补全或覆盖"
@@ -1081,8 +1104,11 @@ def uninstall_model() -> None:
 
 
 def check_model_folder(folder: Path) -> list[str]:
+    if is_image_folder(folder):
+        return check_image_folder(folder)
     issues: list[str] = []
-    targets = scan_targets(folder)
+    # The queue and the local copy routine verify a hidden stage before renaming it.
+    targets = scan_targets(folder, allow_stage=True)
     if not targets:
         # A worker started before the draft-aware update still calls this
         # helper on its staging directory. Recognize a valid staged draft,
@@ -1171,16 +1197,16 @@ def check_repository_models() -> None:
             issues = (["缺少量化版本目录"] if not versions else [])
             for version in versions:
                 issues.extend(f"{version.name}: {issue}" for issue in check_model_folder(version))
-            target_count = len(versions)
+            label = f"{folder.relative_to(repository)}{_image_label(versions)}"
         except OSError as exc:
             report_repository_access_error(folder, exc)
             continue
         if issues:
-            print(f"\n[异常] {folder.relative_to(repository)}")
+            print(f"\n[异常] {label}")
             for issue in issues:
                 print("  - " + issue)
         else:
-            print(f"[正常] {folder.relative_to(repository)} · {target_count} 个量化版本")
+            print(f"[正常] {label} · {len(versions)} 个量化版本")
 
 
 def publishing_menu(launcher: Path) -> None:

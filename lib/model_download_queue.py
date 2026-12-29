@@ -82,9 +82,14 @@ def settings():
     return data
 
 
-def task_path(task_id):
+def validate_task_id(task_id):
     if not re.fullmatch(r"[0-9a-f]{24}", task_id):
         raise ValueError("无效任务 ID")
+    return task_id
+
+
+def task_path(task_id):
+    validate_task_id(task_id)
     return ROOT / "tasks" / (task_id + ".json")
 
 
@@ -162,25 +167,60 @@ def mounted_repository(identity, mount_if_needed=True):
 
 
 def target(root, task):
+    if task.get("kind") == "image_component":
+        from image_download_queue import component_target
+        return component_target(root, task)
     author, model = hf.repo_id(task["repo"]).split("/")
     return root / author / model / hf.component(task["quant"])
 
 
 def staging(root, task):
-    return root / ".ttytools-downloads" / task["id"]
+    return root / ".ttytools-downloads" / validate_task_id(task["id"])
+
+
+def verify_entry(folder, entry, hashes=True):
+    name = entry["name"]
+    path = folder / (hf.relative_name(name) if "/" in name else hf.component(name))
+    return path.parent.resolve() == path.parent and hf.verify_file(path, entry, hashes)
 
 
 def verify_directory(folder, files, hashes=True):
     if folder.resolve() != folder or not folder.is_dir():
         return False
-    return all(hf.verify_file(folder / hf.component(f["name"]), f, hashes) for f in files)
+    return all(verify_entry(folder, f, hashes) for f in files)
+
+
+def validate_download(kind, revision, quant, files):
+    if kind not in ("model", "visual", "both", "draft", "image") or not files:
+        raise ValueError("下载内容无效")
+    if kind == "image":
+        if not re.fullmatch(r"[0-9a-f]{40}", revision) or not hf.is_image_variant(quant):
+            raise ValueError("图片模型必须使用固定提交和有效版本目录")
+        hf.validate_image_manifest(files)
+        return
+    if kind == "draft" and (not re.fullmatch(r"[0-9a-f]{40}", revision) or quant != "DRAFT-" + revision):
+        raise ValueError("草稿下载必须使用固定提交版本目录")
+    for entry in files:
+        hf.component(entry["name"])
+        if entry["name"].lower().endswith(".gguf") and hf.gguf_role(entry.get("remote", entry["name"])) == "image":
+            raise ValueError("这是图片生成 GGUF，请在视觉模型下载中重新选择组件")
+
+
+def check_destination(dest, files, kind):
+    """An image pipeline is a single snapshot. Never mix components across revisions."""
+    if verify_directory(dest, files):
+        if kind != "image" or not hf.check_image_folder(dest):
+            return True
+    if kind == "image":
+        raise ValueError("已有图片模型不完整或与当前版本不一致，请先检查或移走该目录：" + str(dest))
+    if not dest.is_dir() or any((dest / f["name"]).exists() or (dest / f["name"]).is_symlink()
+                                for f in files if not hf.verify_file(dest / f["name"], f)):
+        raise ValueError("已有同名文件与远程文件不一致，拒绝覆盖；请人工核查")
+    return False
 
 
 def enqueue(repo, revision, quant, files, base, kind="model"):
-    if kind not in ("model", "visual", "both", "draft") or not files:
-        raise ValueError("下载内容无效")
-    if kind == "draft" and (not re.fullmatch(r"[0-9a-f]{40}", revision) or quant != "DRAFT-" + revision):
-        raise ValueError("草稿下载必须使用固定提交版本目录")
+    validate_download(kind, revision, quant, files)
     identity = repository_identity()
     root = mounted_repository(identity)
     t = {"id": secrets.token_hex(12), "repo": hf.repo_id(repo), "revision": revision,
@@ -191,16 +231,14 @@ def enqueue(repo, revision, quant, files, base, kind="model"):
     dest = target(root, t)
     if dest.resolve() != dest:
         raise ValueError("目标路径存在符号链接")
-    if dest.exists():
-        if verify_directory(dest, files):
-            print("目标目录已存在且文件大小匹配，不重复下载；可通过仓库完整性检查进一步核验。")
-            return None
-        if not dest.is_dir() or any((dest / f["name"]).exists() or (dest / f["name"]).is_symlink()
-                                    for f in files if not hf.verify_file(dest / f["name"], f)):
-            raise ValueError("已有同名文件与远程文件不一致，拒绝覆盖；请人工核查")
+    if dest.exists() and check_destination(dest, files, kind):
+        print("目标文件已通过校验，不重复下载。")
+        return None
     with lock("queue"):
         for p in (ROOT / "tasks").glob("*.json"):
             old = read_json(p)
+            if old.get("kind") == "image_component" or (old.get("kind") == "image") != (kind == "image"):
+                continue
             if (old["repository"], old["repo"], old["quant"], old["revision"], old["files"]) == (identity, repo, quant, revision, files) and old["state"] != "complete":
                 if old["state"] in ("paused", "failed", "cancelled"):
                     old.update(desired="run", state="queued", error="", speed=0, updated=time.time())
@@ -300,52 +338,74 @@ def directory_identity(path):
     return info.st_dev, info.st_ino
 
 
+def stage_matches(stage, directories, names):
+    """Inspect only the expected directories. Never recurse into an unknown entry."""
+    expected = {stage / name for name in names} | set(directories)
+    return {p for folder in (stage, *directories) for p in folder.iterdir()} == expected
+
+
 def run_task(task):
     task_id = task["id"]
+    kind = task.get("kind", "model")
+    component = kind == "image_component"
+    single = component and len(task["files"]) == 1
+    snapshot = kind == "image" or component
+    if not component:
+        validate_download(kind, task["revision"], task["quant"], task["files"])
     root = mounted_repository(task["repository"])
+    # Component tasks validate their pinned manifest in target(), including
+    # the role directory and every remote/local path.
     dest = target(root, task)
     stage = staging(root, task)
     if dest.resolve() != dest or stage.resolve() != stage:
         raise RuntimeError("仓库目标或临时目录包含软链接")
     if dest.exists():
         update(task_id, state="verifying", speed=0)
-        if verify_directory(dest, task["files"]):
+        if component:
+            from image_download_queue import check_existing
+            complete = check_existing(root, task, hashes=True)
+        else:
+            complete = check_destination(dest, task["files"], kind)
+        if complete:
             update(task_id, state="complete", done=task["total"], speed=0)
             return
-        if not dest.is_dir() or any((dest / f["name"]).exists() or (dest / f["name"]).is_symlink()
-                                    for f in task["files"] if not hf.verify_file(dest / f["name"], f)):
-            raise RuntimeError("正式目录已有冲突文件，拒绝覆盖")
     # Only create descendants after verifying the mounted volume.
     device = root.stat().st_dev
     ensure_child_dirs(root, (".ttytools-downloads", task_id), device)
     if stage.stat().st_dev != device:
         raise RuntimeError("临时目录不在外置磁盘")
-    stage_stat = stage.stat()
+    stage_id = directory_identity(stage)
+    directories = {}
+    if snapshot:
+        parents = {p for f in task["files"] for p in Path(f["name"]).parents if p.parts}
+        for parent in sorted(parents):
+            ensure_child_dirs(stage, parent.parts, device)
+            directories[stage / parent] = directory_identity(stage / parent)
+
+    def check_components():
+        if any(directory_identity(folder) != identity for folder, identity in directories.items()):
+            raise RuntimeError("图片模型组件目录发生变化")
+
     def guard():
         try:
             current = mounted_repository(task["repository"], mount_if_needed=False)
-            st = stage.stat()
-            if current != root or (st.st_dev, st.st_ino) != (stage_stat.st_dev, stage_stat.st_ino):
+            if current != root or directory_identity(stage) != stage_id:
                 raise DiskUnavailable("下载期间外置磁盘或临时目录发生变化")
         except (OSError, RuntimeError, ValueError, KeyError) as exc:
             raise DiskUnavailable("下载期间外置磁盘不可访问") from exc
+        check_components()
+
     config = settings()
-    log(task, "开始处理量化模型 " + task["repo"] + "/" + task["quant"])
-    secret = secrets.token_hex(32)
-    conf = ROOT / "aria2.conf"
-    with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
-        f.write(aria_config(config, secret))
-    binary = shutil.which("aria2c")
-    if not binary:
-        raise RuntimeError("未安装 aria2c")
+    log(task, ("开始处理图片组件 " if component else "开始处理量化模型 ") + task["repo"] + "/" + task["quant"])
     update(task_id, state="verifying", speed=0)
     pending = []
     done = 0
     for file in task["files"]:
-        if dest.is_dir() and hf.verify_file(dest / file["name"], file):
+        check_components()
+        if not snapshot and dest.is_dir() and hf.verify_file(dest / file["name"], file):
             done += file["size"]
             continue
-        path = stage / hf.component(file["name"])
+        path = stage / file["name"]
         control = path.with_name(path.name + ".aria2")
         if path.is_symlink() or control.is_symlink():
             raise RuntimeError("下载文件或控制文件包含软链接")
@@ -356,6 +416,8 @@ def run_task(task):
                 # A partial file without its control file is unsafe to resume.
                 path.unlink()
             pending.append(file)
+    secret = secrets.token_hex(32)
+    conf = ROOT / "aria2.conf"
     process = None
     try:
         guard()
@@ -365,7 +427,12 @@ def run_task(task):
         if shutil.disk_usage(stage).free < remaining:
             raise RuntimeError("外置仓库剩余空间不足")
         if pending:
+            binary = shutil.which("aria2c")
+            if not binary:
+                raise RuntimeError("未安装 aria2c")
             update(task_id, state="starting", done=done, speed=0)
+            with os.fdopen(os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                f.write(aria_config(config, secret))
             # Working directory is the actual external staging directory, not the symlink or home.
             process = subprocess.Popen([binary, "--conf-path=" + str(conf)], cwd=stage,
                                        stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
@@ -387,7 +454,8 @@ def run_task(task):
                     return
                 guard()
                 url = hf.resolve_url(task["endpoint"], task["repo"], task["revision"], file["remote"])
-                options = {"dir": ".", "out": file["name"]}
+                relative = Path(file["name"])
+                options = {"dir": str(relative.parent), "out": relative.name}
                 if auth:
                     # Resolve authenticated redirects without forwarding the HF token to a CDN.
                     url, header = hf.authorized_url(url, auth)
@@ -429,6 +497,8 @@ def run_task(task):
     guard()
     # Verify every participating file outside the global queue lock. A previous
     # interrupted merge may have promoted some files already.
+    if snapshot and (dest.exists() or dest.is_symlink()):
+        raise RuntimeError("下载期间图片模型目标已出现，拒绝合并；请重试")
     dest_identity = directory_identity(dest)
     existing, staged_files = {}, {}
     stage_files = []
@@ -436,7 +506,7 @@ def run_task(task):
         if stopping() or get_task(task_id)["desired"] != "run":
             return
         guard()
-        name = hf.component(file["name"])
+        name = file["name"]
         staged, published = stage / name, dest / name
         if dest_identity is not None and (published.exists() or published.is_symlink()):
             existing[name] = verified_file_identity(published, file)
@@ -445,7 +515,7 @@ def run_task(task):
                 staged.unlink()
         else:
             stage_files.append(file)
-    if {p.name for p in stage.iterdir()} != {f["name"] for f in stage_files}:
+    if not stage_matches(stage, directories, (f["name"] for f in stage_files)):
         raise RuntimeError("下载文件清单不一致")
     for file in stage_files:
         if stopping() or get_task(task_id)["desired"] != "run":
@@ -453,13 +523,20 @@ def run_task(task):
         guard()
         name = file["name"]
         staged_files[name] = verified_file_identity(stage / name, file)
-    if task.get("kind") == "draft":
+    if component:
+        from image_download_queue import check_staged
+        check_staged(stage, task)
+    elif kind == "image":
+        issues = hf.check_image_folder(stage)
+        if issues:
+            raise RuntimeError("图片模型完整性检查失败：" + "；".join(issues))
+    elif kind == "draft":
         # New tasks contain the entire checkpoint even when resuming into an
         # existing directory. Initial promotion checks the actual shard index.
         if dest_identity is None:
             from splash_dependencies import checkpoint_files
             checkpoint_files(stage)
-    elif task.get("kind", "model") != "visual" and dest_identity is None and publish_module().check_model_folder(stage):
+    elif kind != "visual" and dest_identity is None and publish_module().check_model_folder(stage):
         raise RuntimeError("模型分片或 MLX 文件完整性检查失败")
     guard()
     update(task_id, state="importing", speed=0)
@@ -473,15 +550,21 @@ def run_task(task):
         guard()
         # Never hash large files under the global lock. Check identities and
         # exact directory membership again before the short commit operation.
-        if {p.name for p in stage.iterdir()} != set(staged_files):
+        if not stage_matches(stage, directories, staged_files):
             raise RuntimeError("暂存文件清单发生变化")
         for name, identity in existing.items():
             if regular_file_identity(dest / name) != identity:
                 raise RuntimeError("已入库文件发生变化：" + name)
         for name, identity in staged_files.items():
-            if regular_file_identity(stage / name) != identity or (dest / name).exists() or (dest / name).is_symlink():
+            output = dest if single else dest / name
+            if regular_file_identity(stage / name) != identity or output.exists() or output.is_symlink():
                 raise RuntimeError("暂存文件或目标发生变化：" + name)
-        if dest_identity is None:
+        if single:
+            # The other files in a shared role directory belong to separate tasks.
+            from image_download_queue import publish_file
+            publish_file(stage / task["name"], dest)
+            stage.rmdir()
+        elif dest_identity is None:
             # A new directory is promoted atomically on the same volume.
             os.rename(stage, dest)
         else:
@@ -494,7 +577,7 @@ def run_task(task):
             stage.rmdir()
         latest.update(state="complete", done=task["total"], speed=0, updated=time.time())
         write_json(task_path(task_id), latest)
-    log(task, "模型已入库")
+    log(task, "图片组件已入库" if component else "模型已入库")
 
 
 def stopping():
@@ -674,10 +757,10 @@ def check_batch_space(root, identity, repo, selected, revision=None):
         if exact_resume or scheduled:
             covered.update(file_key(t["repo"], t["quant"], f) for f in t["files"])
     for quant, files in selected.items():
-        dest = root / repo / quant
+        dest = root / hf.repo_id(repo) / hf.component(quant)
         reserved += sum(f["size"] for f in files
                         if file_key(repo, quant, f) not in covered
-                        and not hf.verify_file(dest / f["name"], f, hashes=False))
+                        and not verify_entry(dest, f, hashes=False))
     free = shutil.disk_usage(root).free
     if reserved > free:
         raise ValueError(f"外置盘空间不足：待下载约 {common.format_size(reserved)}，可用 {common.format_size(free)}")

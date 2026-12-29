@@ -8,10 +8,20 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+import image_component_menu as components
 import model_download_hf as hf
 import model_download_queue as queue
 import model_repository as common
 import splash_dependencies as dependencies
+
+IMAGE_MODELS = (
+    ("FLUX.2 Klein 4B", "flux2-klein-4b", "q8"),
+    ("FLUX.2 Klein 9B", "flux2-klein-9b", "q6"),
+    ("FLUX 3 Image Klein", "flux-3-image-klein", "q8"),
+    ("Qwen-Image 2.1", "qwen-image-2-1", "q6"),
+    ("Qwen-Image 2.1 Turbo", "qwen-image-2-1-turbo", "q6"),
+)
+IMAGE_PRECISIONS = ("q3", "q4", "q5", "q6", "q8", "bf16")
 
 STATES = {"queued": "等待", "downloading": "下载中", "paused": "已暂停",
           "waiting_disk": "等待磁盘", "starting": "准备中", "pausing": "暂停中", "cancelling": "取消中", "verifying": "模型文件校验中", "aria_verifying": "aria2 哈希校验中", "finalizing": "等待 aria2 完成确认 / 收尾", "importing": "模型入库中", "complete": "已完成",
@@ -120,10 +130,15 @@ def existing_target_names(variants, root, repo, identity, existing):
 
 
 def discovery_log(repo, revision, stats, issues):
-    summary = (f"repo={repo} revision={revision} GGUF={stats['gguf']} "
-               f"主模型文件={stats['primary_files']} 已分组文件={stats['primary_selected']} "
-               f"模型版本={stats['variants']} 视觉文件={stats['visual']} "
-               f"辅助文件={stats['auxiliary']} 异常组={stats['invalid']}")
+    summary = f"repo={repo} revision={revision} "
+    if stats.get("components"):
+        summary += "独立图片组件"
+    elif stats.get("image"):
+        summary += f"图片模型={stats['variants']} 异常组={stats['invalid']}"
+    else:
+        summary += (f"GGUF={stats['gguf']} 主模型文件={stats['primary_files']} "
+                    f"已分组文件={stats['primary_selected']} 模型版本={stats['variants']} "
+                    f"视觉文件={stats['visual']} 辅助文件={stats['auxiliary']} 异常组={stats['invalid']}")
     print("检索统计：" + summary)
     for stem, reason in issues:
         print(f"  [未提供下载] {stem}：{reason}")
@@ -196,11 +211,82 @@ def draft_only_download(repo, chosen, variants, targets, root):
         dependencies.enqueue_draft(draft, confirm=True)
 
 
-def choose_model(search):
+def choose_image_model():
+    print("\n图片生成 / 编辑模型 · Hugging Face")
+    for i, (title, _, default) in enumerate(IMAGE_MODELS, 1):
+        print(f"  {i}. {title}（默认 {default.upper()}）")
+    print("  6. Qwen-Image 2.1 Omni · 多仓库组件组合（ChatR Labs）")
+    selected = select([*IMAGE_MODELS, components.OMNI], "选择模型（0 返回）：")
+    if not selected:
+        return
+    if selected == components.OMNI:
+        return choose_model(False, image_repo=components.OMNI)
+    _, slug, default = selected
+    choices = " / ".join(q.upper() for q in IMAGE_PRECISIONS)
+    precision = input(f"精度 {choices}（回车默认 {default.upper()}，0 返回）：").strip().lower() or default
+    if precision == "0":
+        return
+    if precision.isdigit():
+        precision = "q" + precision
+    if precision not in IMAGE_PRECISIONS:
+        raise ValueError("无效的图片模型精度")
+    choose_model(False, image_repo=f"mflux-community/{slug}-mflux-{precision}")
+
+
+def image_menu():
+    while True:
+        print("\n========== 视觉模型下载 · 图片生成 / 编辑 ==========")
+        print("  1. 搜索 Hugging Face\n  2. 指定仓库地址")
+        print("  3. 推荐模型下载（MFLUX 整包 / Omni 组合）")
+        print("  4. 自定义组件组合（可跨仓库）\n  5. 公共组件管理 / 校验 / 补齐\n  0. 返回")
+        choice = input("请选择：").strip()
+        if choice in ("0", ""):
+            return
+        if choice in ("1", "2"):
+            choose_model(choice == "1", image_only=True)
+        elif choice == "3":
+            choose_image_model()
+        elif choice == "4":
+            base = queue.settings()["endpoint"]
+            auth = hf.token() if base == hf.OFFICIAL else ""
+            components.select_components(base, auth, ensure_aria2)
+        elif choice == "5":
+            from image_library import library_menu
+            library_menu()
+
+
+def download_image(repo, revision, variants, base):
+    if not variants:
+        print("图片模型组件不完整，无法创建下载任务。")
+        return
+    # MFLUX publishes each precision as a separate Hugging Face repository.
+    quant, files = next(iter(variants.items()))
+    identity = queue.repository_identity()
+    root = queue.mounted_repository(identity)
+    dest = root / repo / quant
+    print(f"\n图片生成 / 编辑模型：{repo} · {quant}")
+    print("组件：" + "、".join(sorted({f["name"].split("/")[0] for f in files if "/" in f["name"]})))
+    print(f"共 {len(files)} 个文件 · {size(sum(f['size'] for f in files))}\n保存目录：{dest}")
+    print("保留模型组件目录，仅下载和校验，不启动 Splash。")
+    if dest.exists():
+        print("目标目录已存在，确认后将核对文件，不会覆盖已有内容。")
+    reserved, free = queue.check_batch_space(root, identity, repo, variants, revision=revision)
+    print(f"含队列待下载约 {size(reserved)} · 外置盘可用 {size(free)}")
+    if input("创建图片模型后台下载任务？[y/N]：").strip().lower() != "y" or not ensure_aria2():
+        return
+    task_id = queue.enqueue(repo, revision, quant, files, base, kind="image")
+    if task_id:
+        print(f"任务已就绪：{quant} · {task_id}")
+        queue.service_start()
+
+
+def choose_model(search, image_repo=None, *, image_only=False):
     config = queue.settings()
     base = config["endpoint"]
     auth = hf.token() if base == hf.OFFICIAL else ""
-    if search:
+    if image_repo:
+        repo = image_repo
+    elif search:
         query = input("搜索模型关键词：").strip()
         if not query:
             return
@@ -221,6 +307,12 @@ def choose_model(search):
     revision, siblings = hf.model_info(base, repo, auth)
     variants, stats, issues = hf.scan_groups(repo, siblings)
     discovery_log(repo, revision, stats, issues)
+    if stats.get("components"):
+        return components.select_components(base, auth, ensure_aria2, repo, (revision, siblings))
+    if (image_repo or image_only) and not stats.get("image"):
+        raise ValueError("所选仓库未提供可识别的图片模型组件，请检查下载源。")
+    if stats.get("image"):
+        return download_image(repo, revision, variants, base)
     visual = hf.projectors(siblings)
     visual_repo = not variants and bool(visual)
     if visual_repo:
@@ -229,7 +321,7 @@ def choose_model(search):
             return
         variants = {hf.component(quant): []}
     elif not variants:
-        print("没有发现可安全识别的完整 GGUF 量化版本或根目录 MLX 模型。")
+        print("没有发现可安全识别的完整 GGUF、根目录 MLX 或图片模型。")
         return
     identity = queue.repository_identity()
     root = queue.mounted_repository(identity)
@@ -510,6 +602,7 @@ def main():
         print("  5. aria2 服务管理")
         print("  6. 独立下载 DFlash2 草稿模型")
         print("  7. 检查并补全已下载模型的草稿依赖")
+        print("  8. 视觉模型下载（图片生成 / 编辑 · FLUX、Qwen-Image）")
         print("  0. 返回模型管理")
         try:
             choice = input("请选择：").strip()
@@ -529,6 +622,8 @@ def main():
                     dependencies.enqueue_draft(hf.repo_id(raw))
             elif choice == "7":
                 check_downloaded_dependencies()
+            elif choice == "8":
+                image_menu()
         except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as exc:
             print("操作失败：" + (str(exc) if isinstance(exc, (ValueError, RuntimeError)) else type(exc).__name__))
 

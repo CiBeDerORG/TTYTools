@@ -18,6 +18,7 @@ from pathlib import Path
 
 import model_download_hf as hf
 import model_repository as common
+from image_components import ROLES
 
 DRAFT_VERSION = re.compile(r"DRAFT-[0-9a-f]{40}", re.I)
 MISSING_DRAFT = re.compile(r"cannot resolve ([A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*):\s*no draft was given", re.I)
@@ -27,6 +28,43 @@ RESULT_PREFIX = "TTYTOOLS_PREFLIGHT="
 
 def is_draft_version(name):
     return bool(DRAFT_VERSION.fullmatch(name))
+
+
+def excluded_splash_path(path, *, allow_stage=False):
+    """Reject library components and unfinished transfers even via explicit paths."""
+    path = Path(path).expanduser()
+    try:
+        resolved = path.resolve()
+    except (OSError, RuntimeError):
+        return True
+    for candidate in dict.fromkeys((path, resolved)):
+        parts = candidate.parts
+        for index, part in enumerate(parts):
+            if hf.is_image_variant(part):
+                return True
+            if part.casefold() == "image":
+                child = parts[index + 1].casefold() if index + 1 < len(parts) else ""
+                if not child or child == "manifests" or child in ROLES:
+                    return True
+            if not allow_stage and (part.casefold() == ".ttytools-downloads" or
+                                    part.casefold().startswith((".incoming-", ".backup-", ".repair-"))):
+                return True
+    return False
+
+
+def has_excluded_link(directory, filenames=None):
+    """Keep ordinary Hugging Face cache links but reject aliases into reserved folders."""
+    if filenames is None:
+        try:
+            filenames = os.listdir(directory)
+        except OSError:
+            return True
+    for name in filenames:
+        if name == "config.json" or name.casefold().endswith((".gguf", ".safetensors")):
+            path = Path(directory) / name
+            if path.is_symlink() and excluded_splash_path(path):
+                return True
+    return False
 
 
 def looks_like_draft(directory):
@@ -77,6 +115,8 @@ def checkpoint_files(directory):
     directory = Path(directory)
     if not directory.is_dir():
         raise ValueError(f"草稿模型目录不存在：{directory}")
+    if has_excluded_link(directory):
+        raise ValueError("草稿目录引用图片组件或暂存文件")
     cfg = json.loads((directory / "config.json").read_text(encoding="utf-8"))
     if not isinstance(cfg, dict) or not cfg:
         raise ValueError("草稿 config.json 无效")
@@ -147,6 +187,8 @@ print("TTYTOOLS_PREFLIGHT=" + json.dumps(result, ensure_ascii=False))
 
 def preflight(target, draft="", mmproj="", text_only=False):
     """Only the installed Splash is authoritative for target/draft compatibility."""
+    if any(excluded_splash_path(p) for p in (target, draft, mmproj) if p):
+        return {"ok": False, "error": "图片生成模型、共享组件或暂存文件不能用于 Splash"}
     if draft:
         try:
             checkpoint_files(draft)
@@ -226,10 +268,14 @@ def managed_candidates(repo, local, external):
             continue
         bases = [root / ".drafts" / repo, root / repo]
         for base in bases:
+            if excluded_splash_path(base):
+                continue
             try:
                 children = sorted((p for p in base.iterdir() if p.is_dir() and is_draft_version(p.name)),
                                   key=lambda p: p.stat().st_mtime, reverse=True)
                 for path in children + [base]:
+                    if excluded_splash_path(path):
+                        continue
                     try:
                         checkpoint_files(path)
                     except (OSError, ValueError):
@@ -301,13 +347,19 @@ def enqueue_draft(repo, confirm=True):
 
 def available_drafts(root):
     """Enumerate shared and legacy checkpoint directories, never guess compatibility."""
-    if root is None or not root.is_dir():
+    if root is None or not root.is_dir() or excluded_splash_path(root):
         return []
     candidates = list((root / ".drafts").glob("*/*/DRAFT-*"))
-    candidates += list(root.glob("*/*")) + list(root.glob("*/*/*"))
+    for author in root.iterdir():
+        if not author.is_dir() or excluded_splash_path(author):
+            continue
+        candidates.extend(author.glob("*"))
+        candidates.extend(author.glob("*/*"))
     found = []
     for path in sorted(set(candidates)):
-        if not path.is_dir() or not looks_like_draft(path):
+        if not path.is_dir() or excluded_splash_path(path) or not looks_like_draft(path):
+            continue
+        if hf.is_image_folder(path) or has_excluded_link(path):
             continue
         if not is_draft_version(path.name) and not (path / "config.json").is_file():
             continue
